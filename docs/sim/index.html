@@ -159,14 +159,17 @@ td .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:
 .tag{display:inline-block;font-family:var(--mono);font-size:11px;padding:1px 6px;border-radius:3px;border:1px solid var(--line);color:var(--muted)}
 
 /* AI */
-#aiMsgs{display:flex;flex-direction:column;gap:10px;min-height:120px}
+#ai{overflow:hidden}
+#ai>*{flex:none}
+#aiMsgs{flex:1 1 auto;min-height:80px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;margin:0 -6px;padding:0 6px 2px;scrollbar-width:thin}
+#aiMsgs>.msg{flex:none}
 .msg{max-width:92%;padding:9px 11px;border-radius:8px;line-height:1.6;font-size:13.5px;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}
 .msg.u{align-self:flex-end;background:rgba(240,180,41,.16);border:1px solid rgba(240,180,41,.4)}
 .msg.b{align-self:flex-start;background:rgba(255,255,255,.05);border:1px solid var(--line)}
 .msg.b .src{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .msg.b .src button{font-size:12px;padding:4px 8px}
 .msg.typing{color:var(--muted)}
-#aiForm{position:sticky;bottom:-14px;background:var(--panel-solid);margin:0 -16px -14px;padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:6px}
+#aiForm{flex:none;background:var(--panel-solid);margin:0 -16px -14px;padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:6px}
 #aiIn{flex:1;min-width:0;font:inherit;font-size:14px;color:var(--fg);background:#0e1418;border:1px solid var(--line);border-radius:4px;padding:8px 10px}
 #aiIn:focus{outline:2px solid var(--accent);outline-offset:0}
 .poc{font-size:11.5px;color:var(--muted);border:1px dashed var(--line);border-radius:4px;padding:7px 9px;line-height:1.5}
@@ -281,7 +284,8 @@ td .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:
   #phaseList .n{font-size:11px}
   .side{top:calc(env(safe-area-inset-top,0px) + 8px);width:300px;padding:0 12px 10px;gap:10px;font-size:13px;max-height:calc(100% - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - var(--barH,60px) - 30px)}
   .side .phd{margin:0 -12px;padding:5px 8px 5px 12px}
-  #aiForm{margin:0 -12px -10px;bottom:-10px}
+  #aiForm{margin:0 -12px -10px}
+  #aiMsgs{min-height:50px}
   #phTitle{font-size:16px}
   #qText{font-size:14.5px}
   #qOpts button{padding:6px 8px;font-size:13px}
@@ -1746,16 +1750,17 @@ function localAnswer(q){const n=q.toLowerCase().replace(/\s+/g,'');
   return {a:typeof best.a==='function'?best.a():best.a,ph:best.ph,eq:best.eq}}
 async function askAI(q){/* PoC: 실서비스에서는 이 함수가 LLM API를 호출하도록 교체합니다. 지금은 네트워크를 쓰지 않습니다. */
   await new Promise(r=>setTimeout(r,450+Math.random()*450));return localAnswer(q)}
-function aiMsg(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;$('aiMsgs').appendChild(d);d.scrollIntoView({block:'end'});return d}
+function aiMsg(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;const box=$('aiMsgs');box.appendChild(d);aiScroll();return d}
+function aiScroll(){const box=$('aiMsgs');requestAnimationFrame(()=>{box.scrollTop=box.scrollHeight})}
 function aiSug(list){const s=$('aiSug');s.innerHTML='';list.forEach(q=>{const b=document.createElement('button');b.textContent=q;b.onclick=()=>aiAsk(q);s.appendChild(b)})}
 let aiBusy=false;
 async function aiAsk(q){q=q.trim();if(!q||aiBusy)return;aiBusy=true;aiMsg('u',q);$('aiIn').value='';const tp=aiMsg('b typing','답변 작성 중…');
   const r=await askAI(q);tp.classList.remove('typing');tp.textContent='';let i=0;const txt=r.a;
-  await new Promise(res=>{const iv=setInterval(()=>{i=Math.min(txt.length,i+4);tp.textContent=txt.slice(0,i);if(i>=txt.length){clearInterval(iv);res()}},16)});
+  await new Promise(res=>{const iv=setInterval(()=>{i=Math.min(txt.length,i+4);tp.textContent=txt.slice(0,i);{const bx=$('aiMsgs');bx.scrollTop=bx.scrollHeight}if(i>=txt.length){clearInterval(iv);res()}},16)});
   const src=document.createElement('div');src.className='src';
   if(r.ph!==undefined&&r.ph>=0){const b=document.createElement('button');b.textContent=`단계 ${String(r.ph).padStart(2,'0')} 장면 보기`;b.onclick=()=>{jump(r.ph);setPlay(true)};src.appendChild(b)}
   if(r.eq){const b=document.createElement('button');b.textContent='3D에서 장비 보기';b.onclick=()=>{setMode('learn');select(r.eq,true)};src.appendChild(b)}
-  if(src.children.length)tp.appendChild(src);tp.scrollIntoView({block:'end'});
+  if(src.children.length)tp.appendChild(src);aiScroll();
   if(!r.miss){PG.ai=(PG.ai||0)+1;save();if(PG.ai<=3)addXP(5,'AI 교관에게 질문');if(PG.ai>=3)award('ai')}
   aiSug(shuffle(AI_SUG).slice(0,4));aiBusy=false}
 $('aiForm').onsubmit=e=>{e.preventDefault();aiAsk($('aiIn').value)};
