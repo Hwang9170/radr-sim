@@ -1,0 +1,32 @@
+name: 오류 신고
+description: 시뮬레이터나 유지보수 도구가 이상하게 동작할 때
+labels: [오류]
+body:
+  - type: dropdown
+    id: where
+    attributes:
+      label: 어디에서
+      options: [시뮬레이터 (학습), 시뮬레이터 (평가), 시뮬레이터 (AI 교관), 안내 페이지, 유지보수 도구]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나요
+      description: 어떤 단계·장비에서, 무엇을 눌렀을 때 어떻게 됐는지
+      placeholder: "예: 05 되메우기 단계에서 덤프트럭이 크레이터 안으로 들어감"
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: 원래 어떻게 되어야 하나요
+  - type: input
+    id: device
+    attributes:
+      label: 기기·브라우저
+      placeholder: "예: 윈도우 노트북 크롬 / 갤럭시 탭 삼성 인터넷"
+    validations: { required: true }
+  - type: textarea
+    id: shots
+    attributes:
+      label: 화면 캡처 (있으면)
+      description: 이미지를 끌어다 놓으세요

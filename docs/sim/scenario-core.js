@@ -1,0 +1,175 @@
+/* RADR scenario core — shared by the simulator (docs/sim), the editor (docs/editor) and the tests.
+   Holds the scenario vocabulary (models, joints, actions, effects), the safe expression evaluator,
+   validation and the JSON formatter. No DOM, no three.js. */
+(function (root) {
+  'use strict';
+
+  // Built-in 3D models. joints: name -> {label, unit, min, max, rest}; rest is the pose when no track drives it.
+  // 'deg' joints are rotations in degrees, 'm' are offsets in metres, '0-1' are amounts.
+  const COMMON_JOINTS = {
+    pitch: { label: '차체 앞뒤 기울기', unit: 'deg', min: -45, max: 45, rest: 0 },
+    roll: { label: '차체 좌우 기울기', unit: 'deg', min: -45, max: 45, rest: 0 },
+    lift: { label: '차체 높이', unit: 'm', min: -2, max: 30, rest: 0 }
+  };
+  const MODELS = {
+    eod: { label: 'EOD·피해평가 차량', kind: 'equipment', joints: {}, attach: ['body'] },
+    loader: { label: '휠로더', kind: 'equipment', joints: { arm: { label: '붐(팔) 각도', unit: 'deg', min: -40, max: 40, rest: -5.73 }, bucket: { label: '버킷 각도', unit: 'deg', min: -60, max: 60, rest: 5.16 } }, attach: ['body', 'bucket', 'rear'], autoArm: true },
+    dump: { label: '덤프트럭', kind: 'equipment', joints: { bed: { label: '적재함 들기', unit: 'deg', min: 0, max: 60, rest: 0 }, load: { label: '적재량', unit: '0-1', min: 0, max: 1, rest: 0 } }, attach: ['body', 'bed', 'rear'] },
+    saw: { label: '콘크리트 절단기', kind: 'equipment', joints: { bladeY: { label: '블레이드 높이', unit: 'm', min: 0, max: 1, rest: 0.55 } }, spins: ['blade'], attach: ['body', 'blade'] },
+    excavator: { label: '굴삭기', kind: 'equipment', joints: { swing: { label: '상부 선회', unit: 'deg', min: -180, max: 180, rest: 0 }, boom: { label: '붐 각도', unit: 'deg', min: -30, max: 75, rest: 31.51 }, arm: { label: '암 각도', unit: 'deg', min: -160, max: -20, rest: -131.78 }, bucket: { label: '버킷 각도', unit: 'deg', min: -90, max: 120, rest: 68.75 } }, attach: ['body', 'bucket', 'rear'] },
+    roller: { label: '진동롤러', kind: 'equipment', joints: {}, spins: ['drum'], attach: ['body', 'rear'] },
+    mixer: { label: '부피계량식 믹서트럭', kind: 'equipment', joints: { chute: { label: '슈트 각도', unit: 'deg', min: -60, max: 90, rest: 63.03 } }, shows: ['stream'], attach: ['body', 'chute', 'rear'] },
+    sweeper: { label: '노면청소차', kind: 'equipment', joints: {}, spins: ['brushes'], shows: ['beacon'], attach: ['body', 'brush', 'rear'] },
+    painter: { label: '차선도색기', kind: 'equipment', joints: {}, shows: ['spray'], attach: ['body'] },
+    jet: { label: '전투기', kind: 'aircraft', joints: {}, shows: ['gear'], attach: ['body'] },
+    person: { label: '사람(작업자)', kind: 'person', joints: {}, attach: ['body'] },
+    bar: { label: '막대(스크리드 등)', kind: 'prop', joints: {}, attach: ['body'], params: ['w', 'h', 'len'] },
+    box: { label: '상자·기자재', kind: 'prop', joints: {}, attach: ['body'], params: ['w', 'h', 'len'] },
+    cone: { label: '라바콘', kind: 'prop', joints: {}, attach: ['body'] },
+    barrier: { label: '바리케이드', kind: 'prop', joints: {}, attach: ['body'] },
+    light: { label: '조명탑', kind: 'prop', joints: { mast: { label: '마스트 높이', unit: 'm', min: 0, max: 6, rest: 3 } }, shows: ['lamp'], attach: ['body'] },
+    gltf: { label: '3D 모델 파일 (GLB/glTF)', kind: 'equipment', joints: {}, attach: ['body', 'rear'] }
+  };
+  const KINDS = { equipment: '장비', person: '인력', prop: '소품', aircraft: '항공기' };
+  const POSES = { walk: '걷기(자동)', stand: '서 있기', wave: '수신호', hold: '도구 들기', crouch: '쪼그려 앉기', point: '가리키기' };
+  const ACTIONS = {
+    move: '이동 경로', joint: '관절 움직임', spin: '회전(블레이드·드럼)', show: '보이기/깜박이기', emit: '먼지·분진', vibrate: '진동', pose: '자세(인력)'
+  };
+  const EFFECTS = {
+    blast: '폭발(크레이터 생성)', measure: '치수 측정 표시', debrisL: '파편 제거(왼쪽)', debrisR: '파편 제거(오른쪽)', cut: '포장 절단선',
+    exc: '굴착', fill: '되메우기', heap: '골재 더미', comp: '다짐', conc: '콘크리트 타설', cure: '양생', sweep: 'FOD 청소', mark: '중심선 도색'
+  };
+  const METERS = {
+    alert: '상황 (경보/탄착)', assess: '측정 진행', debris: '파편 제거율', cut: '절단 길이', exc: '굴착률', fill: '되메움 높이', comp: '다짐 패스',
+    conc: '타설량', cure: '양생 경과', sweep: 'FOD 수거율', mark: '중심선 도색', progress: '단계 진행률'
+  };
+  const EASES = { smooth: '부드럽게', linear: '일정하게', step: '즉시 전환', in: '점점 빠르게', out: '점점 느리게' };
+  const VARS = ['S', 'R', 'upR', 'D', 'L', 'LANE', 'PI'];
+  const FUNCS = ['cos', 'sin', 'abs', 'min', 'max', 'sqrt', 'round'];
+
+  function jointsOf(actor) {
+    const m = MODELS[actor && actor.model && actor.model.base] || {};
+    const j = Object.assign({}, m.joints || {});
+    if (actor && actor.model && actor.model.base === 'gltf') Object.entries(actor.model.joints || {}).forEach(([k, v]) => { j[k] = { label: v.label || k, unit: v.unit || 'deg', min: v.min ?? -180, max: v.max ?? 180, rest: v.rest ?? 0 } });
+    return Object.assign(j, COMMON_JOINTS);
+  }
+  function spinsOf(actor) { const m = MODELS[actor.model.base] || {}; return (m.spins || []).concat(actor.model.base === 'gltf' ? Object.keys(actor.model.spins || {}) : []) }
+  function showsOf(actor) { const m = MODELS[actor.model.base] || {}; return (m.shows || []).concat(actor.model.base === 'gltf' ? Object.keys(actor.model.shows || {}) : []) }
+
+  // ---------- expressions: numbers or small formulas over crater variables ----------
+  const exprCache = new Map();
+  const TOKEN = /\s*(?:(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+)|([A-Za-z_]\w*)|(\*\*|[-+*/(),]))/gy;
+  function compile(src) {
+    if (exprCache.has(src)) return exprCache.get(src);
+    let out = '', m, last = 0; TOKEN.lastIndex = 0;
+    while (TOKEN.lastIndex < src.length && (m = TOKEN.exec(src))) {
+      last = TOKEN.lastIndex;
+      if (m[1]) out += m[1];
+      else if (m[2]) { if (VARS.includes(m[2])) out += 'v.' + m[2]; else if (FUNCS.includes(m[2])) out += 'Math.' + m[2]; else throw new Error(`알 수 없는 이름 "${m[2]}"`) }
+      else out += m[3];
+    }
+    if (src.slice(last).trim()) throw new Error(`수식에 쓸 수 없는 문자: "${src.slice(last).trim()}"`);
+    // eslint-disable-next-line no-new-func
+    const fn = new Function('v', '"use strict";return (' + (out || '0') + ');');
+    exprCache.set(src, fn); return fn;
+  }
+  function evalExpr(v, vars) {
+    if (typeof v === 'number') return v;
+    if (v === undefined || v === null || v === '') return 0;
+    const r = compile(String(v))(vars);
+    if (typeof r !== 'number' || !isFinite(r)) throw new Error(`수식 결과가 숫자가 아닙니다: ${v}`);
+    return r;
+  }
+  function craterVars(sizeKey, lane) {
+    const SIZES = { small: { dia: 4.5, depth: 1.5, lip: 0.30 }, medium: { dia: 7.5, depth: 2.2, lip: 0.45 }, large: { dia: 12, depth: 3.2, lip: 0.60 } };
+    const c = SIZES[sizeKey] || SIZES.medium; const R = c.dia / 2; const upR = R * 1.6; const S = Math.ceil((upR + 0.4) * 2) / 2;
+    return { S, R, upR, D: c.depth, L: c.lip, LANE: lane || 28, PI: Math.PI };
+  }
+
+  // ---------- validation (returns [{level:'error'|'warn', where, msg}]) ----------
+  function validate(sc) {
+    const out = []; const err = (where, msg) => out.push({ level: 'error', where, msg }); const warn = (where, msg) => out.push({ level: 'warn', where, msg });
+    if (!sc || typeof sc !== 'object') { err('전체', '시나리오가 비어 있습니다'); return out }
+    const phases = sc.phases || [], actors = sc.actors || [];
+    if (!phases.length) err('공정', '단계가 하나도 없습니다');
+    const pids = new Set(), aids = new Map();
+    actors.forEach((a, i) => {
+      const w = `장비·인력 「${a.name || a.id || i + 1}」`;
+      if (!a.id || !/^[a-z][a-z0-9_]*$/.test(a.id)) err(w, 'ID는 영문 소문자로 시작하고 영문·숫자·_만 쓸 수 있습니다');
+      if (aids.has(a.id)) err(w, `ID "${a.id}"가 중복됩니다`); aids.set(a.id, a);
+      if (!KINDS[a.kind]) err(w, `종류가 올바르지 않습니다: ${a.kind}`);
+      if (!a.model || !MODELS[a.model.base]) err(w, `3D 모델이 올바르지 않습니다: ${a.model && a.model.base}`);
+      else if (a.model.base === 'gltf' && !a.model.url) err(w, '3D 모델 파일(GLB)을 지정하세요');
+      if (!a.name) warn(w, '이름이 비어 있습니다');
+      if (a.kind === 'equipment' && !a.park) err(w, '대기 위치가 없습니다');
+      if (a.kind === 'equipment' && !a.short) warn(w, '화면 라벨(약칭)이 비어 있습니다');
+    });
+    const vars = craterVars('large', sc.lane);
+    const chkExpr = (w, v) => { try { evalExpr(v, vars) } catch (e) { err(w, e.message) } };
+    phases.forEach((p, i) => {
+      const w = `단계 ${String(i).padStart(2, '0')} 「${p.title || p.id}」`;
+      if (!p.id || !/^[a-z][a-z0-9_]*$/.test(p.id)) err(w, '단계 ID는 영문 소문자로 시작해야 합니다');
+      if (pids.has(p.id)) err(w, `단계 ID "${p.id}"가 중복됩니다`); pids.add(p.id);
+      if (!p.title) err(w, '제목이 비어 있습니다');
+      if (!(p.dur > 0)) err(w, '시뮬레이션 길이(초)는 0보다 커야 합니다');
+      if (!(p.real >= 0)) err(w, '실제 소요 시간(분)이 올바르지 않습니다');
+      if (p.meter && !METERS[p.meter.type]) err(w, `계기판 종류가 올바르지 않습니다: ${p.meter.type}`);
+      (p.equip || []).forEach(id => { if (!aids.has(id)) err(w, `투입 장비 "${id}"가 장비 목록에 없습니다`) });
+      (p.process || []).forEach((pr, j) => {
+        if (!EFFECTS[pr.effect]) err(w, `공사 효과 종류가 올바르지 않습니다: ${pr.effect}`);
+        chkKeys(w + ` · 효과 ${EFFECTS[pr.effect] || pr.effect}`, pr.keys);
+      });
+      (p.actions || []).forEach((a, j) => {
+        const aw = `${w} · 액션 ${j + 1} (${ACTIONS[a.type] || a.type})`;
+        if (!ACTIONS[a.type]) { err(aw, `액션 종류가 올바르지 않습니다: ${a.type}`); return }
+        const actor = aids.get(a.actor);
+        if (!actor) { err(aw, `대상 "${a.actor}"가 장비·인력 목록에 없습니다`); return }
+        rng(aw, a.from, a.to);
+        if (a.type === 'move') {
+          if (!Array.isArray(a.keys) || !a.keys.length) err(aw, '이동 키프레임이 없습니다');
+          else { let pu = -1; a.keys.forEach((k, n) => { if (!(k.u >= 0 && k.u <= 1)) err(aw, `키 ${n + 1}: 시점(u)은 0~1이어야 합니다`); if (k.u < pu) err(aw, `키 ${n + 1}: 시점이 앞 키보다 빠릅니다`); pu = k.u; chkExpr(aw + ` 키 ${n + 1} x`, k.x); chkExpr(aw + ` 키 ${n + 1} z`, k.z); if (k.y !== undefined) chkExpr(aw + ` 키 ${n + 1} y`, k.y) }) }
+          if (a.trip && actor.kind !== 'equipment') warn(aw, '대기 지역 출동/복귀는 장비에만 적용됩니다');
+          if (a.trip && a.keys && a.keys.length && (a.keys[0].u < a.trip[0] || a.keys[a.keys.length - 1].u > a.trip[1])) warn(aw, '키프레임이 출동~복귀 구간 밖에 있습니다');
+        }
+        if (a.type === 'joint') { const js = jointsOf(actor); if (!js[a.joint]) err(aw, `"${actor.name}"에는 관절 "${a.joint}"가 없습니다`); chkKeys(aw, a.keys); if (a.repeat !== undefined && !(a.repeat >= 1)) err(aw, '반복 횟수는 1 이상이어야 합니다') }
+        if (a.type === 'spin' && !spinsOf(actor).includes(a.joint)) err(aw, `"${actor.name}"에는 회전 부품 "${a.joint}"가 없습니다`);
+        if (a.type === 'show' && !showsOf(actor).includes(a.target)) err(aw, `"${actor.name}"에는 표시 부품 "${a.target}"가 없습니다`);
+        if (a.type === 'pose' && !POSES[a.pose]) err(aw, `자세가 올바르지 않습니다: ${a.pose}`);
+        if (a.type === 'pose' && actor.kind !== 'person') warn(aw, '자세는 인력에만 적용됩니다');
+      });
+    });
+    function chkKeys(w, keys) {
+      if (!Array.isArray(keys) || !keys.length) { err(w, '키프레임이 없습니다'); return }
+      let pc = -1; keys.forEach((k, n) => { if (!Array.isArray(k) || typeof k[0] !== 'number' || typeof k[1] !== 'number') { err(w, `키 ${n + 1} 형식 오류`); return } if (k[0] < 0 || k[0] > 1) err(w, `키 ${n + 1}: 위치는 0~1이어야 합니다`); if (k[0] < pc) err(w, `키 ${n + 1}: 위치가 앞 키보다 빠릅니다`); pc = k[0] });
+    }
+    function rng(w, a, b) { if (a !== undefined && !(a >= 0 && a <= 1)) err(w, '시작 시점은 0~1'); if (b !== undefined && !(b >= 0 && b <= 1)) err(w, '끝 시점은 0~1'); if (a !== undefined && b !== undefined && a >= b) err(w, '끝 시점은 시작 시점보다 뒤여야 합니다') }
+    // quiz
+    const q = sc.quiz || {};
+    const chkQ = (list, name) => (list || []).forEach((x, i) => {
+      const w = `퀴즈 ${name} ${i + 1}번`;
+      if (!x.q) err(w, '질문이 비어 있습니다');
+      if (!Array.isArray(x.o) || x.o.length < 2) err(w, '보기가 2개 이상 필요합니다');
+      else { if (x.o.some(o => !String(o || '').trim())) err(w, '빈 보기가 있습니다'); if (new Set(x.o).size !== x.o.length) err(w, '같은 보기가 두 번 있습니다') }
+      if (x.ph !== undefined && x.ph !== null && x.ph !== '' && !pids.has(x.ph)) err(w, `관련 단계 "${x.ph}"가 없습니다`);
+      if (x.sc !== undefined && x.sc !== null && x.sc !== '' && !pids.has(x.sc)) err(w, `장면 단계 "${x.sc}"가 없습니다`);
+      if (!x.ex) warn(w, '해설이 비어 있습니다');
+    });
+    chkQ(q.general, '종합'); chkQ(q.english, '영어');
+    const need = { '절차': 4, '장비': 3, '수치': 2, '용어': 1 };
+    Object.entries(need).forEach(([c, n]) => { const have = (q.general || []).filter(x => x.c === c).length; if (have < n) err('퀴즈 종합', `「${c}」 문항이 ${n}개 이상 필요합니다 (지금 ${have}개) — 종합 평가는 절차4·장비3·수치2·용어1 문항을 뽑습니다`) });
+    if ((q.english || []).length < 8) err('퀴즈 영어', `영어 문항이 8개 이상 필요합니다 (지금 ${(q.english || []).length}개)`);
+    if (![...aids.values()].some(a => a.kind === 'equipment')) err('장비', '장비가 하나 이상 있어야 합니다');
+    return out;
+  }
+
+  // ---------- pretty JSON: short arrays and keyframes on one line ----------
+  function format(sc) {
+    const s = JSON.stringify(sc, null, 2)
+      .replace(/\[\s+([^\[\]{}]*?)\s+\]/g, (m, a) => m.length < 120 ? '[' + a.split(/,\s*\n\s*/).join(', ') + ']' : m)
+      .replace(/\{\s+("u"[^{}]*?)\s+\}/g, (m, a) => '{' + a.replace(/\s*\n\s*/g, ' ') + '}');
+    return s + '\n';
+  }
+
+  const api = { MODELS, KINDS, POSES, ACTIONS, EFFECTS, METERS, EASES, VARS, FUNCS, COMMON_JOINTS, jointsOf, spinsOf, showsOf, evalExpr, craterVars, validate, format };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RADRCore = api;
+})(typeof self !== 'undefined' ? self : this);

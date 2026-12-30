@@ -1,0 +1,54 @@
+# Weekly health check of the live site (CDN libraries, browser updates, Pages).
+# On failure it opens (or comments on) one GitHub issue labelled "운영 점검".
+name: 사이트 정기 점검
+
+on:
+  schedule:
+    - cron: '0 0 * * 1' # every Monday 09:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_URL: https://hwang9170.github.io/radr-sim/
+    steps:
+      - uses: actions/checkout@v4
+      - name: 페이지와 외부 라이브러리 응답 확인
+        run: |
+          set -e
+          for u in "${BASE_URL}" "${BASE_URL}sim/" "${BASE_URL}sim/scenario.json" "${BASE_URL}editor/" \
+                   https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js \
+                   https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js \
+                   https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$u"); echo "$code $u"; [ "$code" = 200 ]
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci
+        working-directory: tests
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests
+      - name: 실제 사이트 브라우저 테스트
+        run: npx playwright test sim.spec.js
+        working-directory: tests
+      - name: 실패하면 이슈 남기기
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create "운영 점검" --color D93F0B --description "정기 점검에서 발견된 문제" 2>/dev/null || true
+          n=$(gh issue list --label "운영 점검" --state open --json number --jq '.[0].number')
+          body="정기 점검이 실패했습니다: ${RUN_URL}
+
+          MAINTENANCE.md의 「장애 대응」 순서대로 확인하세요."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "사이트 정기 점검 실패" --label "운영 점검" --body "$body"; fi
