@@ -70,3 +70,61 @@ test('quiz: blank answer is reported and blocks publishing', async ({ page }) =>
   await expect(page.locator('#list .issues')).toContainText('질문이 비어 있습니다');
   await expect(page.locator('#insp')).toContainText('반영할 수 없습니다');
 });
+
+// ---- direct manipulation in the preview ----
+async function selectMove(page, phase, actorName) {
+  await page.click('#tabs [data-tab=anim]');
+  await page.locator('#list select').selectOption(String(phase));
+  const idx = await page.$$eval('#list .grp, #list .item.act', els => els.map(e => e.textContent));
+  // the move action right after the actor's group header
+  const items = page.locator('#list .grp, #list .item.act');
+  const n = idx.findIndex(t => t.startsWith(actorName));
+  await items.nth(n + 1).click();
+}
+const keyOf = (page, phase, actor, n) => page.evaluate(([p, a, n]) => window.RADR_EDITOR_DATA().phases[p].actions.find(x => x.actor === a && x.type === 'move').keys[n], [phase, actor, n]);
+
+test('drag a route point in the preview, nudge with arrow keys', async ({ page }) => {
+  const errs = watchErrors(page);
+  await open(page);
+  await selectMove(page, 4, '덤프트럭');
+  const fr = await page.locator('#preview').boundingBox();
+  await page.waitForFunction(() => document.getElementById('preview').contentWindow.RADR_EDIT.handleScreen([0, 1]));
+  const hp = await page.evaluate(() => document.getElementById('preview').contentWindow.RADR_EDIT.handleScreen([0, 1]));
+  const before = await keyOf(page, 4, 'dump', 0);
+  await page.mouse.move(fr.x + hp.x, fr.y + hp.y);
+  await page.mouse.down();
+  await page.mouse.move(fr.x + hp.x + 40, fr.y + hp.y + 30, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const after = await keyOf(page, 4, 'dump', 0);
+  expect(JSON.stringify(after)).not.toBe(JSON.stringify(before));
+  // the waiting point at the same spot (key 2) moved with it
+  const k2 = await keyOf(page, 4, 'dump', 1);
+  expect([k2.x, k2.z]).toEqual([after.x, after.z]);
+  // arrow-key nudge moves the selected point by 0.1 m
+  const v = k => page.evaluate(k => { const C = window.RADRCore; return C.evalExpr(k.x, C.craterVars('medium')) }, k);
+  const x0 = await v(after);
+  await page.locator('#tlInfo').click();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  expect(await v(await keyOf(page, 4, 'dump', 0))).toBeCloseTo(x0 + 0.1, 2);
+  expect(errs).toEqual([]);
+});
+
+test('drag a cone from the palette onto the site', async ({ page }) => {
+  const errs = watchErrors(page);
+  await open(page);
+  await page.click('#tabs [data-tab=anim]');
+  await page.locator('#list select').selectOption('3');
+  const tile = await page.locator('.tile[data-base=cone]').boundingBox();
+  const fr = await page.locator('#preview').boundingBox();
+  await page.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(fr.x + fr.width * 0.5, fr.y + fr.height * 0.55, { steps: 12 });
+  await page.mouse.up();
+  const added = await page.evaluate(() => { const d = window.RADR_EDITOR_DATA(); const a = d.actors.at(-1); return { a, act: d.phases[3].actions.find(x => x.actor === a.id) } });
+  expect(added.a.model.base).toBe('cone');
+  expect(added.act.type).toBe('move');
+  await expect(page.locator('#insp')).toContainText('이동 경로');
+  expect(errs).toEqual([]);
+});

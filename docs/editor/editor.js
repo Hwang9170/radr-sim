@@ -34,7 +34,7 @@ const st = {
   tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
   undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
   gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
-  nodes: {}, history: null
+  nodes: {}, history: null, snap: store.get('radr.editor.snap', 0), dragging: false
 };
 const D = () => st.data;
 const curPhase = () => D().phases[st.phase];
@@ -78,6 +78,8 @@ $('#preview').addEventListener('load', () => {
   const tick = () => {
     if (w.RADR_EDIT) {
       st.sim = w.RADR_EDIT; st.sim.panels($('#simPanels').checked); st.sim.play(false); st.sim.autoCam($('#autoCam').checked);
+      st.sim.onDbl(pos => { if (st.tab === 'anim' && addMoveKey(pos)) toast('지점을 추가했습니다'); else if (st.tab === 'actors') { const ac = actorById(st.actor); if (ac && ac.park) mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.x = pos.x; A.park.z = pos.z }, true) } });
+      st.sim.onKey(e => nudge(e));
       st.sim.onSelect(id => { if (st.tab === 'actors' || st.tab === 'anim') { st.actor = id; if (st.tab === 'actors') renderAll(); else renderList() } });
       const sz = document.querySelector('#sizeSeg .on'); if (sz && sz.dataset.s !== 'medium') st.sim.size(sz.dataset.s);
       if (st.resume) { st.sim.setTime(st.resume.t); st.resume = null } else st.sim.seek(st.phase, 0.02);
@@ -94,13 +96,66 @@ function pushPreview() {
     const sig = modelSig(st.data);
     if (sig !== st.modelSig) { st.resume = st.sim.state(); loadFrame(); return }
     try { st.sim.apply(clone(st.data)); refreshOverlay() } catch (e) { console.error(e); toast('미리보기 오류: ' + e.message, true) }
-  }, 90);
+  }, st.dragging ? 25 : 90);
 }
 function refreshOverlay() {
   if (!st.sim) return;
-  const p = curPhase(); const a = st.act !== null && p ? p.actions[st.act] : null;
+  const p = curPhase(); const a = st.act !== null && st.act !== 'new' && p ? p.actions[st.act] : null;
   if ((st.tab === 'anim' || st.tab === 'actors') && (a || st.actor)) st.sim.showPath(a ? a.actor : st.actor, st.tab === 'anim' ? st.phase : -1, a ? st.act : -1);
   else st.sim.showPath(null);
+  if (st.sim.dragging && st.sim.dragging()) return;
+  const v = vars(); const H = []; let cb = null;
+  if (st.tab === 'anim' && a && a.type === 'move') {
+    // points at the same spot (arrive, wait, leave) share one handle and move together
+    (a.keys || []).forEach((k, n) => { try {
+      const x = C.evalExpr(k.x, v), z = C.evalExpr(k.z, v), y = k.y !== undefined && k.y !== '' ? C.evalExpr(k.y, v) : 0;
+      const same = H.find(q => Math.hypot(q.x - x, q.z - z) < 0.05 && Math.abs(q.y - y) < 0.05);
+      if (same) { same.id.push(n); same.label = same.id.map(i => i + 1).join('·'); if (st.key === n) { same.sel = true; same.color = 0xf0b429 } }
+      else H.push({ id: [n], x, z, y, label: String(n + 1), sel: st.key === n, color: st.key === n ? 0xf0b429 : 0x5cc8e0 });
+    } catch (e) { } });
+    cb = onKeyDrag;
+  } else if (st.tab === 'actors') {
+    const ac = actorById(st.actor);
+    if (ac && ac.kind === 'equipment' && ac.park) { H.push({ id: 'park', x: ac.park.x, z: ac.park.z, label: '대기 위치', sel: true }); cb = onParkDrag }
+  }
+  st.sim.handles(H, cb, { snap: st.snap });
+}
+// dragging a handle in the preview (route key or parking spot)
+function onKeyDrag(ids, x, z, phase) {
+  if (phase === 'start') { st.dragging = true; if (!ids.includes(st.key)) st.key = ids[0]; return }
+  mut(d => { ids.forEach(n => { const K = d.phases[st.phase].actions[st.act].keys[n]; K.x = fmtPos(x); K.z = fmtPos(z) }) });
+  if (phase === 'end') { st.dragging = false; renderInspector(); renderTimeline(); refreshOverlay() }
+}
+function onParkDrag(id, x, z, phase) {
+  if (phase === 'start') { st.dragging = true; return }
+  mut(d => { const A = d.actors.find(a => a.id === st.actor); A.park.x = r3(x); A.park.z = r3(z) });
+  if (phase === 'end') { st.dragging = false; renderInspector(); refreshOverlay() }
+}
+function addMoveKey(pos) {
+  const p = curPhase(); const a = p && st.act !== null && st.act !== 'new' ? p.actions[st.act] : null;
+  if (!a || a.type !== 'move') return false;
+  const keys = a.keys || []; const s = simState();
+  const u = s && s.phase === st.phase ? r3(s.u) : (keys.length ? Math.min(1, keys[keys.length - 1].u + 0.05) : 0.1);
+  const prev = [...keys].reverse().find(k => k.u <= u) || keys[0];
+  const nk = Object.assign({ u }, prev ? { x: prev.x, z: prev.z } : { x: 0, z: 0 }, pos ? { x: fmtPos(pos.x), z: fmtPos(pos.z) } : {});
+  mut(d => { const A = d.phases[st.phase].actions[st.act]; const ks = A.keys = A.keys || []; ks.push(nk); ks.sort((x, y) => x.u - y.u) }, true);
+  st.key = curPhase().actions[st.act].keys.indexOf(nk); renderAll(); return true;
+}
+// arrow keys nudge the selected point: 0.1 m, Shift 1 m, Alt 0.01 m (↑ = -z, away from the staging area)
+function nudge(e) {
+  if (!/^Arrow/.test(e.key) || e.ctrlKey) return false;
+  const step = e.shiftKey ? 1 : e.altKey ? 0.01 : 0.1;
+  const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dz = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+  const p = curPhase(); const a = st.tab === 'anim' && p && st.act !== null && st.act !== 'new' ? p.actions[st.act] : null;
+  const later = () => { clearTimeout(nudge.t); nudge.t = setTimeout(() => renderInspector(), 300) };
+  if (a && a.type === 'move' && st.key !== null && a.keys[st.key]) {
+    const v = vars(); const k = a.keys[st.key]; let x, z;
+    try { x = C.evalExpr(k.x, v); z = C.evalExpr(k.z, v) } catch (er) { return false }
+    mut(d => { const K = d.phases[st.phase].actions[st.act].keys[st.key]; K.x = fmtPos(x + dx); K.z = fmtPos(z + dz) }); later(); return true;
+  }
+  const ac = st.tab === 'actors' && actorById(st.actor);
+  if (ac && ac.park) { mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.x = r3(A.park.x + dx); A.park.z = r3(A.park.z + dz) }); later(); return true }
+  return false;
 }
 function seekPhaseU(i, u) { if (st.sim) st.sim.seek(i, Math.max(0, Math.min(0.9999, u))) }
 function simState() { return st.sim ? st.sim.state() : null }
@@ -112,6 +167,7 @@ function pick() {
 $('#pickCancel').onclick = () => { if (st.sim) st.sim.cancelPick(); $('#pickBanner').hidden = true };
 $('#simPanels').onchange = e => st.sim && st.sim.panels(e.target.checked);
 $('#autoCam').onchange = e => st.sim && st.sim.autoCam(e.target.checked);
+$('#snap').checked = !!st.snap; $('#snap').onchange = e => { st.snap = e.target.checked ? 0.5 : 0; store.set('radr.editor.snap', st.snap); refreshOverlay() };
 document.querySelectorAll('#sizeSeg button').forEach(b => b.onclick = () => { document.querySelectorAll('#sizeSeg button').forEach(x => x.classList.toggle('on', x === b)); if (st.sim) { st.sim.size(b.dataset.s); refreshOverlay() } renderInspector() });
 document.querySelectorAll('#speedSeg button').forEach(b => b.onclick = () => { document.querySelectorAll('#speedSeg button').forEach(x => x.classList.toggle('on', x === b)); if (st.sim) st.sim.speed(+b.dataset.v) });
 
@@ -299,27 +355,103 @@ function inspPhase(I) {
     h('div', { class: 'btns' }, h('button', { onclick: () => { st.tab = 'anim'; renderAll() } }, `이 단계의 애니메이션 편집 → (${p.actions.length}개)`)));
 }
 
+// ================================================================ drag & drop into the preview
+const BASE_COLOR = { eod: '#b3a27a', loader: '#d9a21b', dump: '#5a663b', saw: '#d8662a', excavator: '#e0a526', roller: '#e39a22', mixer: '#d8d6cf', sweeper: '#e0782a', painter: '#eceae4', person: '#f0782a', cone: '#ff6a1a', barrier: '#f0b429', light: '#e0a526', box: '#7a6a52', bar: '#b8bcbe', jet: '#7c868d' };
+const PALETTE = ['excavator', 'dump', 'loader', 'saw', 'roller', 'mixer', 'sweeper', 'painter', 'eod', 'person', 'cone', 'barrier', 'light', 'box'];
+const TILE_ICON = { excavator: '⛏', dump: '🚚', loader: '🚜', saw: '◎', roller: '⊙', mixer: '🛢', sweeper: '🧹', painter: '🖌', eod: '🚙', person: '🧍', cone: '▲', barrier: '▭', light: '💡', box: '📦' };
+const TILE_NAME = { excavator: '굴삭기', dump: '덤프트럭', loader: '휠로더', saw: '절단기', roller: '진동롤러', mixer: '믹서트럭', sweeper: '청소차', painter: '도색기', eod: 'EOD 차량', person: '작업자', cone: '라바콘', barrier: '바리케이드', light: '조명탑', box: '자재 상자' };
+function newActorObj(kind, base, d) {
+  const ids = new Set(d.actors.map(a => a.id)); const pre = { equipment: 'eq', person: 'crew', prop: 'prop', aircraft: 'air' }[kind];
+  let n = 1; while (ids.has(pre + n)) n++; const id = pre + n;
+  const label = TILE_NAME[base] || (base && C.MODELS[base] ? C.MODELS[base].label : { equipment: '새 장비', person: '새 작업자', prop: '새 소품', aircraft: '새 항공기' }[kind]);
+  const same = d.actors.filter(a => a.model?.base === base).length;
+  const name = same ? `${label} ${same + 1}호` : label;
+  const a = { id, kind, name };
+  if (kind === 'equipment') Object.assign(a, { short: name, en: '', role: '', specs: [], model: { base: base || 'loader', color: BASE_COLOR[base] || '#c9a43a', scale: 1 }, park: freePark(d), sound: 50, labelH: ['saw', 'painter'].includes(base) ? 2.2 : 4.4, ring: ['saw', 'painter'].includes(base) ? 0.45 : 1 });
+  if (kind === 'person') Object.assign(a, { label: '', model: { base: 'person', color: BASE_COLOR.person } });
+  if (kind === 'prop') Object.assign(a, { label: '', model: Object.assign({ base: base || 'cone', color: BASE_COLOR[base] || '#ff6a1a' }, base === 'box' ? { w: 1.2, h: 1, len: 1.2 } : {}) });
+  if (base === 'gltf') Object.assign(a.model, { url: '', rotY: 0, offsetY: 0, joints: {}, wheels: [] });
+  return a;
+}
+function freePark(d) { const eqs = d.actors.filter(a => a.kind === 'equipment' && a.park); return { x: eqs.length ? Math.max(...eqs.map(a => a.park.x)) + 9 : -40, z: 40, a: 90 } }
+const STAGING_Z = 33; // equipment dropped behind this line (the staging area) gets a new parking spot instead of a work position
+const kindOfPl = pl => pl.base ? C.MODELS[pl.base].kind : (actorById(pl.actor) || {}).kind;
+function dropAt(pl, pos) {
+  let id = pl.actor, how = '';
+  const s = simState(); const u = s && s.phase === st.phase ? r3(s.u) : 0.5;
+  mut(d => {
+    if (pl.base) { const a = newActorObj(C.MODELS[pl.base].kind, pl.base, d); d.actors.push(a); id = a.id }
+    const A = d.actors.find(x => x.id === id);
+    if (A.kind === 'equipment' && pos.z > STAGING_Z) { A.park = { x: r3(pos.x), z: r3(pos.z), a: A.park?.a ?? 90 }; how = 'park'; return }
+    const P = d.phases[st.phase]; const pt = { x: fmtPos(pos.x), z: fmtPos(pos.z) };
+    const mv = P.actions.find(x => x.actor === id && x.type === 'move');
+    if (mv) { mv.keys.push(Object.assign({ u }, pt)); mv.keys.sort((x, y) => x.u - y.u); how = 'key' }
+    else if (A.kind === 'equipment') { P.actions.push({ actor: id, type: 'move', trip: [0, 1], keys: [Object.assign({ u: 0.15 }, pt), Object.assign({ u: 0.85 }, pt)] }); if (!P.equip.includes(id)) P.equip.push(id); how = 'new' }
+    else { P.actions.push({ actor: id, type: 'move', keys: [Object.assign({ u: 0 }, pt), Object.assign({ u: 1 }, pt)] }); how = 'new' }
+  }, true);
+  const A = actorById(id); st.actor = id;
+  if (how === 'park') { toast(`${A.name}: 대기 위치를 옮겼습니다`); st.tab = 'actors'; renderAll(); return }
+  st.tab = 'anim'; st.proc = null; const P = curPhase();
+  st.act = P.actions.findIndex(x => x.actor === id && x.type === 'move');
+  st.key = Math.max(0, P.actions[st.act].keys.findIndex(k => k.u === u));
+  renderAll();
+  toast(how === 'key' ? `${A.name}: 이 단계 경로에 지점을 추가했습니다` : A.kind === 'equipment' ? `${A.name}: 단계 ${pad2(st.phase)}에 출동해 그 자리에서 작업하도록 넣었습니다. 번호 점을 끌어 경로를 다듬으세요.` : `${A.name}: 단계 ${pad2(st.phase)} 동안 그 자리에 나타납니다`);
+}
+function startDrag(e, pl, label) {
+  if (e.button !== 0) return;
+  const el = e.currentTarget, x0 = e.clientX, y0 = e.clientY, fr = $('#preview'); let moved = false, ghostEl = null, last = null;
+  el.setPointerCapture(e.pointerId);
+  const move = ev => {
+    if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+    if (!moved) { moved = true; fr.style.pointerEvents = 'none'; ghostEl = h('div', { class: 'dragGhost' }, h('b', {}, label), h('span', {})); document.body.append(ghostEl) }
+    ghostEl.style.transform = `translate(${ev.clientX + 14}px,${ev.clientY + 10}px)`;
+    const r = fr.getBoundingClientRect(); const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+    last = inside && st.sim ? st.sim.screenToGround(ev.clientX - r.left, ev.clientY - r.top) : null;
+    if (st.sim) st.sim.ghost(last);
+    ghostEl.classList.toggle('ok', !!last);
+    ghostEl.lastChild.textContent = last ? (last.z > STAGING_Z && kindOfPl(pl) === 'equipment' ? ' · 대기 위치로' : ` · 단계 ${pad2(st.phase)}에 배치 (x ${last.x.toFixed(1)}, z ${last.z.toFixed(1)})`) : ' · 미리보기 위에 놓으세요';
+  };
+  const up = () => {
+    el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+    fr.style.pointerEvents = ''; if (ghostEl) ghostEl.remove(); if (st.sim) st.sim.ghost(null);
+    if (!moved) { if (pl.click) pl.click(); return }
+    el.dataset.dragged = '1'; setTimeout(() => delete el.dataset.dragged, 60);
+    if (last) dropAt(pl, last);
+  };
+  el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+}
+function paletteBox(withActors) {
+  const tiles = PALETTE.map(base => {
+    const t = h('div', { class: 'tile', 'data-base': base, title: `${C.MODELS[base].label} — 미리보기로 끌어 놓으세요 (클릭하면 목록에만 추가)` }, h('i', {}, TILE_ICON[base] || '■'), h('span', {}, TILE_NAME[base]));
+    t.addEventListener('pointerdown', e => startDrag(e, { base, click: () => { mut(d => d.actors.push(newActorObj(C.MODELS[base].kind, base, d)), true); st.actor = D().actors.at(-1).id; st.tab = 'actors'; renderAll(); toast('추가했습니다. 다음에는 미리보기로 끌어 놓으면 원하는 자리에 바로 배치됩니다.') } }, TILE_NAME[base]));
+    return t;
+  });
+  const chips = withActors ? D().actors.filter(a => a.kind !== 'aircraft').map(a => {
+    const c = h('span', { class: 'chip', 'data-actor': a.id, title: '미리보기로 끌어 놓으면 이 단계에 그 자리로 등장합니다' }, h('i', { style: `background:${a.model?.color || '#888'}` }), a.short || a.name);
+    c.addEventListener('pointerdown', e => startDrag(e, { actor: a.id }, a.name)); return c;
+  }) : null;
+  return h('details', { class: 'palette', open: store.get('radr.editor.palette', true), ontoggle: e => store.set('radr.editor.palette', e.target.open) },
+    h('summary', {}, '끌어다 놓기 · 미리보기 위로 끌어 배치'),
+    h('div', { class: 'tiles' }, tiles),
+    chips ? h('div', { class: 'chips' }, h('span', { class: 'muted', style: 'font-size:11.5px;width:100%' }, '있는 장비·인력 등장시키기'), chips) : null,
+    h('div', { class: 'muted', style: 'font-size:11.5px;margin-top:6px' }, `놓으면 지금 단계(${pad2(st.phase)} ${curPhase() ? curPhase().title : ''})에 배치됩니다. 장비를 뒤쪽 대기 지역에 놓으면 대기 위치가 바뀝니다.`));
+}
+
 // ================================================================ 장비·인력 (actors)
 const KIND_ORDER = ['equipment', 'person', 'prop', 'aircraft'];
 function listActors(L, F) {
+  L.append(paletteBox(false));
   KIND_ORDER.forEach(kind => {
     const list = D().actors.filter(a => a.kind === kind); if (!list.length) return;
     L.append(h('div', { class: 'grp' }, h('span', {}, `${C.KINDS[kind]} ${list.length}`)));
-    list.forEach(a => L.append(h('div', { class: 'item' + (st.actor === a.id ? ' on' : ''), onclick: () => { st.actor = a.id; renderAll(); if (st.sim && a.kind === 'equipment') st.sim.focus(a.id) } },
-      h('span', { class: 'dot', style: `background:${a.model?.color || '#888'}` }), h('span', { class: 't' }, a.name || a.id), h('span', { class: 'n' }, a.id))));
+    list.forEach(a => { const it = h('div', { class: 'item' + (st.actor === a.id ? ' on' : ''), title: '클릭: 편집 · 미리보기로 끌기: 지금 단계에 배치', onclick: () => { if (it.dataset.dragged) return; st.actor = a.id; renderAll(); if (st.sim && a.kind === 'equipment') st.sim.focus(a.id) } },
+      h('span', { class: 'dot', style: `background:${a.model?.color || '#888'}` }), h('span', { class: 't' }, a.name || a.id), h('span', { class: 'n' }, a.id)); it.addEventListener('pointerdown', e => startDrag(e, { actor: a.id }, a.name)); L.append(it) });
   });
   F.append(h('button', { onclick: () => addActor('equipment') }, '+ 장비'), h('button', { onclick: () => addActor('person') }, '+ 인력'), h('button', { onclick: () => addActor('prop') }, '+ 소품'),
     h('button', { onclick: () => addActor('equipment', 'gltf') }, '+ 3D 모델 파일'));
 }
 function addActor(kind, base) {
-  const ids = new Set(D().actors.map(a => a.id)); const pre = { equipment: 'eq', person: 'crew', prop: 'prop', aircraft: 'air' }[kind];
-  let n = 1; while (ids.has(pre + n)) n++; const id = pre + n;
-  const eqs = D().actors.filter(a => a.kind === 'equipment'); const px = eqs.length ? Math.max(...eqs.map(a => a.park?.x ?? 0)) + 9 : -40;
-  const a = { id, kind, name: { equipment: '새 장비', person: '새 작업자', prop: '새 소품', aircraft: '새 항공기' }[kind] };
-  if (kind === 'equipment') Object.assign(a, { short: '새 장비', en: '', role: '', specs: [], model: { base: base || 'loader', color: '#c9a43a', scale: 1 }, park: { x: px, z: 40, a: 90 }, sound: 50, labelH: 4.4, ring: 1 });
-  if (kind === 'person') Object.assign(a, { label: '', model: { base: 'person', color: '#f0782a' } });
-  if (kind === 'prop') Object.assign(a, { label: '', model: { base: 'cone', color: '#ff6a1a' } });
-  if (base === 'gltf') Object.assign(a.model, { url: '', rotY: 0, offsetY: 0, joints: {}, wheels: [] });
+  const a = newActorObj(kind, base, D()); const id = a.id;
   mut(d => d.actors.push(a), true); st.actor = id; renderAll();
   toast(kind === 'equipment' ? '장비를 추가했습니다. 대기 지역에 세워지며, 「애니메이션」 탭에서 움직임을 넣을 수 있습니다.' : kind === 'person' ? '작업자를 추가했습니다. 사람은 이동 경로가 있는 동안에만 화면에 나타납니다.' : '추가했습니다.');
   if (base === 'gltf') setTimeout(() => $('#fileModel').click(), 200);
@@ -356,6 +488,7 @@ function inspActor(I) {
     I.append(h('h3', {}, '대기 위치 (장비 대기 지역)'),
       h('div', { class: 'grid3' }, field('x (m)', num(() => a.park?.x, v => mut(d => A(d).park.x = v))), field('z (m)', num(() => a.park?.z, v => mut(d => A(d).park.z = v))), field('방향 (°)', num(() => a.park?.a, v => mut(d => A(d).park.a = v)))),
       h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: () => pick().then(p => mut(d => { A(d).park.x = p.x; A(d).park.z = p.z }, true)).catch(() => { }) }, '🎯 미리보기에서 위치 찍기')),
+      h('div', { class: 'hint muted', style: 'font-size:12px' }, '미리보기의 「대기 위치」 점을 끌거나, 방향키로 0.1 m씩 옮길 수 있습니다.'),
       h('h3', {}, '소리·표시'),
       h('div', { class: 'grid2' }, field('엔진음 높이 (Hz)', slider(() => a.sound ?? 50, v => mut(d => A(d).sound = v), { min: 20, max: 140, step: 1 })),
         field('작업 소리', sel(() => a.tool || '', v => mut(d => { if (v) A(d).tool = v; else delete A(d).tool }), [['', '없음'], ['saw', '절단 소리'], ['vib', '진동 소리']]))),
@@ -450,6 +583,7 @@ function actionSummary(a) {
 }
 function listAnim(L, F) {
   const p = curPhase(); if (!p) return;
+  L.append(paletteBox(true));
   L.append(field('단계', sel(() => st.phase, v => { st.phase = +v; st.act = null; st.proc = null; st.key = null; seekPhaseU(st.phase, 0.02); renderAll() }, D().phases.map((x, i) => [i, `${pad2(i)} ${x.title}`]))));
   L.append(h('div', { class: 'grp' }, h('span', {}, '현장 공사 효과')));
   if (!p.process.length) L.append(h('div', { class: 'muted', style: 'font-size:12px;margin:0 6px 6px' }, '없음'));
@@ -566,19 +700,14 @@ function edMove(I, a, Aa, ac) {
       field('후진으로 도착', h('label', { class: 'chk', style: 'margin-top:6px' }, h('input', { type: 'checkbox', checked: !!sk.rev, onchange: e => mut(d => { if (e.target.checked) KS(d).rev = true; else delete KS(d).rev }) }), '후진'))),
     h('div', { class: 'hint' }, '방향은 이 지점에서 제자리 회전할 때 씁니다 (0° = +x 오른쪽, 90° = -z 화면 안쪽). 높이는 항공기 이륙처럼 떠오를 때.')) :
     h('div', { class: 'hint', style: 'font-size:12px;color:var(--muted)' }, '# 번호를 누르면 그 지점의 높이·방향·후진을 정할 수 있습니다.');
-  const addAt = (pos) => {
-    const s = simState(); let u = s && s.phase === st.phase ? r3(s.u) : (keys.length ? Math.min(1, keys[keys.length - 1].u + 0.05) : 0.1);
-    const prev = [...keys].reverse().find(k => k.u <= u) || keys[0];
-    const nk = Object.assign({ u }, prev ? { x: prev.x, z: prev.z } : { x: 0, z: 0 }, pos ? { x: fmtPos(pos.x), z: fmtPos(pos.z) } : {});
-    mut(d => { const ks = Aa(d).keys = Aa(d).keys || []; ks.push(nk); ks.sort((x, y) => x.u - y.u) }, true);
-    st.key = curPhase().actions[st.act].keys.indexOf(curPhase().actions[st.act].keys.find(k => k.u === u)); renderAll();
-  };
+  const addAt = pos => addMoveKey(pos);
   I.append(tb, keyMore,
     h('div', { class: 'btns' },
       h('button', { class: 'pri sm', onclick: () => pick().then(p => addAt(p)).catch(() => { }) }, '🎯 미리보기에서 찍어 지점 추가'),
       h('button', { class: 'sm', onclick: () => addAt(null) }, '+ 현재 시점에 지점 추가'),
       h('button', { class: 'sm', disabled: st.key === null, onclick: () => pick().then(p => mut(d => { const K = Aa(d).keys[st.key]; K.x = fmtPos(p.x); K.z = fmtPos(p.z) }, true)).catch(() => { }) }, '선택 지점 위치 다시 찍기')),
     field('찍은 위치를 적는 방식', sel(() => st.posMode, v => { st.posMode = v; store.set('radr.editor.posMode', v) }, [['edge', '크레이터 가장자리 기준 (예: -S-4.5) · 추천'], ['scale', '크레이터 크기에 비례 (예: 0.8*S)'], ['abs', '고정 좌표 (m)']]), '크레이터 크기(소·중·대)가 바뀌어도 자연스럽게 따라가게 하려면 가장자리 기준을 쓰세요.'),
+    h('div', { class: 'note' }, h('b', {}, '직접 조정 · '), '미리보기의 번호 점을 끌어 옮기세요. 바닥을 더블클릭하면 지금 시점에 지점이 추가됩니다. 번호를 고른 뒤 방향키로 0.1 m씩(Shift 1 m, Alt 0.01 m) 옮길 수 있습니다.'),
     h('div', { class: 'note' }, '「움직임」은 앞 지점에서 이 지점까지 가는 방식입니다: 부드럽게(출발·도착 감속) · 일정하게(절단·도색처럼 일정 속도) · 즉시 전환(순간이동) · 점점 빠르게 · 점점 느리게.'));
 }
 function curveEditor(keys, o) {
@@ -875,7 +1004,8 @@ function listHelp(L) {
     h('h3', {}, '빠른 시작'),
     h('ol', { style: 'padding-left:18px;font-size:13px;line-height:1.7' },
       h('li', {}, '「공정 순서」에서 단계를 고르고 이름·시간을 고칩니다'),
-      h('li', {}, '「애니메이션」에서 장비가 지나갈 지점을 미리보기에 찍습니다'),
+      h('li', {}, '「끌어다 놓기」에서 장비·사람·소품을 미리보기 현장으로 끌어 놓습니다'),
+      h('li', {}, '미리보기의 번호 점을 끌어 경로를 다듬습니다'),
       h('li', {}, '관절(붐·버킷)은 그래프의 점을 끌어 다듬습니다'),
       h('li', {}, '「퀴즈」에서 문항을 고칩니다'),
       h('li', {}, '오른쪽 위 「사이트에 반영」을 누릅니다')),
@@ -886,9 +1016,13 @@ function inspHelp(I) {
     h('h2', {}, '사용 설명서'),
     h('h3', {}, '화면 구성'), h('p', {}, '왼쪽은 목록, 가운데는 실제 시뮬레이터 미리보기, 오른쪽은 고르는 항목의 설정입니다. 고치는 즉시 미리보기에 반영됩니다. 아래 타임라인을 클릭하거나 끌면 원하는 시점으로 이동합니다.'),
     h('h3', {}, '공법 순서 바꾸기'), h('p', {}, '「공정 순서」에서 단계를 끌어 놓습니다. 각 단계에 넣은 장비 움직임·공사 효과는 그 단계와 함께 이동합니다. 새 단계를 만들면 「애니메이션」에서 움직임을 채우세요.'),
+    h('h3', {}, '끌어다 놓기'), h('p', {}, '「장비·인력」이나 「애니메이션」 위쪽의 부품함 타일(굴삭기, 작업자, 라바콘 …)이나 기존 장비 이름을 미리보기 현장으로 끌어 놓으면, 지금 단계에 그 자리로 등장합니다. 장비는 대기 지역에서 출동해 그 자리에서 작업하고 복귀합니다. 장비를 뒤쪽 대기 지역에 놓으면 대기 위치가 바뀝니다.'),
     h('h3', {}, '장비·인력 추가'), h('p', {}, '「장비·인력」에서 + 장비 / + 인력 / + 소품을 누릅니다. 장비는 기본 모델(휠로더, 굴삭기 등 9종) 중 하나를 고르고 색·크기를 바꿀 수 있습니다. 실사 모델을 쓰려면 「+ 3D 모델 파일」로 GLB 파일을 올립니다.'),
     h('h3', {}, '움직임(액션) 넣기'), h('p', {}, '「애니메이션」에서 단계를 고른 뒤 「+ 액션 추가」. 이동 경로는 🎯 버튼을 누르고 미리보기 바닥을 클릭해 지점을 찍습니다. 각 지점의 시점(u)은 단계 시작 0 ~ 끝 1입니다.'),
     h('h3', {}, '세밀한 조정'), h('ul', {},
+      h('li', {}, '미리보기의 번호 점 끌기: 지점 위치 (같은 자리의 점 「1·2」는 함께 움직임)'),
+      h('li', {}, '바닥 더블클릭: 지금 시점에 지점 추가 · 방향키: 선택한 점 0.1 m (Shift 1 m, Alt 0.01 m)'),
+      h('li', {}, '「0.5 m 격자」를 켜면 끌 때 반듯하게 맞춰짐'),
       h('li', {}, '타임라인의 ◆를 좌우로 끌기: 키 시점 조정'),
       h('li', {}, '그래프의 점 끌기: 관절 각도·효과 진행도 조정 (Shift = 값만)'),
       h('li', {}, '숫자 칸 + ↑↓ 키, 슬라이더'),
@@ -908,6 +1042,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo() }
   else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
+  else if (!typing && nudge(e)) e.preventDefault();
   else if (e.key === 'Escape' && !$('#pickBanner').hidden) $('#pickCancel').click();
 });
 $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
