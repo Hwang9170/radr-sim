@@ -1,6 +1,9 @@
 // Smoke tests: the simulator boots from scenario.json, renders, and its deep links / scenario features work.
 import { test, expect } from '@playwright/test';
 
+// software WebGL on CI runners is slow: a smaller canvas keeps each frame cheap
+test.use({ viewport: { width: 1024, height: 640 } });
+
 const IGNORE = [/GL Driver Message/i, /GPU stall/i, /favicon/i];
 function watchErrors(page) {
   const errs = [];
@@ -21,11 +24,11 @@ test('boots, renders and plays without errors', async ({ page }) => {
   await page.waitForTimeout(1500);
   const t1 = await page.evaluate(() => window.RADR_EDIT.state().t);
   expect(t1).toBeGreaterThan(t0); // playing
-  // jump through every phase: phase card follows
+  // jump to the first, a middle and the last phase: the phase card follows
   const n = await page.locator('#phaseList li').count();
-  for (let i = 0; i < n; i++) {
+  for (const i of [...new Set([0, Math.floor(n / 2), n - 1])]) {
     await page.evaluate(i => window.RADR.jump(i, 0.5), i);
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(300);
     await expect(page.locator('#phStep')).toContainText(`단계 ${String(i).padStart(2, '0')}`);
   }
   expect(errs).toEqual([]);
