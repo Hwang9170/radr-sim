@@ -87,6 +87,8 @@ test('drag a route point in the preview, nudge with arrow keys', async ({ page }
   const errs = watchErrors(page);
   await open(page);
   await selectMove(page, 4, '덤프트럭');
+  await page.locator('#autoCam').uncheck(); // hold the camera still so the handle stays where we measured it
+  await page.waitForTimeout(800);
   const fr = await page.locator('#preview').boundingBox();
   await page.waitForFunction(() => document.getElementById('preview').contentWindow.RADR_EDIT.handleScreen([0, 1]));
   const hp = await page.evaluate(() => document.getElementById('preview').contentWindow.RADR_EDIT.handleScreen([0, 1]));
@@ -127,4 +129,20 @@ test('drag a cone from the palette onto the site', async ({ page }) => {
   expect(added.act.type).toBe('move');
   await expect(page.locator('#insp')).toContainText('이동 경로');
   expect(errs).toEqual([]);
+});
+
+test('generate a zigzag route, copy it to another phase', async ({ page }) => {
+  await open(page);
+  page.removeAllListeners('dialog'); page.on('dialog', d => d.accept()); // confirm replacing the existing points
+  await selectMove(page, 6, '진동롤러');
+  await page.locator('summary', { hasText: '경로 자동 만들기' }).click();
+  await page.locator('#insp details .f input[type=number]').first().fill('5'); // rows
+  await page.getByRole('button', { name: '경로 만들기' }).click();
+  const keys = await page.evaluate(() => window.RADR_EDITOR_DATA().phases[6].actions.find(a => a.actor === 'roller' && a.type === 'move').keys);
+  expect(keys.length).toBe(10);
+  await page.getByRole('button', { name: '복사', exact: true }).click();
+  await page.locator('#list select').selectOption('9');
+  await page.getByRole('button', { name: /붙여넣기/ }).click();
+  const pasted = await page.evaluate(() => window.RADR_EDITOR_DATA().phases[9].actions.filter(a => a.actor === 'roller').length);
+  expect(pasted).toBe(1);
 });

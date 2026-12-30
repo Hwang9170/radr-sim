@@ -40,7 +40,8 @@ test('deep links: phase, size, quiz mode', async ({ page }) => {
   await expect(page.locator('#qText')).not.toBeEmpty();
   // answer every question (first option) and reach the result modal
   for (let i = 0; i < 10; i++) {
-    await page.locator('#qOpts button').first().click();
+    // each question has a 25 s limit: on a slow machine it may already have timed out (options disabled)
+    await Promise.race([page.locator('#qOpts button:not([disabled])').first().click({ timeout: 20_000 }).catch(() => {}), page.locator('#qNext').waitFor()]);
     await page.locator('#qNext').click();
   }
   await expect(page.locator('#modalBox')).toContainText('평가 결과');

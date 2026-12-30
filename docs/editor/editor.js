@@ -79,7 +79,7 @@ $('#preview').addEventListener('load', () => {
     if (w.RADR_EDIT) {
       st.sim = w.RADR_EDIT; st.sim.panels($('#simPanels').checked); st.sim.play(false); st.sim.autoCam($('#autoCam').checked);
       st.sim.onDbl(pos => { if (st.tab === 'anim' && addMoveKey(pos)) toast('지점을 추가했습니다'); else if (st.tab === 'actors') { const ac = actorById(st.actor); if (ac && ac.park) mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.x = pos.x; A.park.z = pos.z }, true) } });
-      st.sim.onKey(e => nudge(e));
+      st.sim.onKey(e => nudge(e) || rotateSel(e));
       st.sim.onSelect(id => { if (st.tab === 'actors' || st.tab === 'anim') { st.actor = id; if (st.tab === 'actors') renderAll(); else renderList() } });
       const sz = document.querySelector('#sizeSeg .on'); if (sz && sz.dataset.s !== 'medium') st.sim.size(sz.dataset.s);
       if (st.resume) { st.sim.setTime(st.resume.t); st.resume = null } else st.sim.seek(st.phase, 0.02);
@@ -222,6 +222,7 @@ function renderTimeline() {
   setInterval(() => {
     const s = simState(); if (!s) return; const { total } = phaseStarts();
     $('#tlHead').style.left = (s.t / (total || 1) * 100) + '%';
+    if ($('#loopPh').checked && s.playing && s.phase !== st.phase && st.tab !== 'quiz') st.sim.seek(st.phase, 0), st.sim.play(true);
     $('#tlPlay').textContent = s.playing ? '❚❚' : '▶';
     const p = D().phases[s.phase];
     $('#tlInfo').textContent = `단계 ${pad2(s.phase)} · u ${s.u.toFixed(3)} · ${s.t.toFixed(1)}s`;
@@ -336,6 +337,7 @@ function inspPhase(I) {
       field('실제 소요 시간 (분)', num(() => p.real, v => mut(d => P(d).real = v), { min: 0, step: 1 }), '화면의 「소요 45분」, T+ 시계에 쓰입니다'),
       field('시뮬레이션 길이 (초)', num(() => p.dur, v => { if (v > 0) mut(d => P(d).dur = v) }, { min: 1, step: 0.5, after: () => renderTimeline() }), '1배속에서 이 단계가 재생되는 시간. 움직임은 비율로 따라 늘어납니다')),
     field('목표 (한 줄 설명)', txt(() => p.goal, v => mut(d => P(d).goal = v), { multi: true, rows: 2 })),
+    field('안내 페이지 설명 · 시뮬레이터에서 보이는 것', txt(() => p.see, v => mut(d => { if (v.trim()) P(d).see = v; else delete P(d).see }), { multi: true, rows: 2, ph: '예: 굴삭기가 붐·암·버킷을 움직여 퍼 담고, 덤프트럭 적재함이 차오릅니다.' }), '안내 페이지의 「11단계 절차」에 표시됩니다'),
     field('세부 절차 (한 줄에 하나씩)', txt(() => (p.steps || []).join('\n'), v => mut(d => P(d).steps = v.split('\n').map(s => s.trim()).filter(Boolean)), { multi: true, rows: 4 })),
     h('div', { class: 'grid2' },
       field('계기판 이름', txt(() => p.meter?.label, v => mut(d => { P(d).meter = P(d).meter || { type: 'progress' }; P(d).meter.label = v }))),
@@ -353,6 +355,84 @@ function inspPhase(I) {
     h('h3', {}, '고급'),
     field('단계 ID (영문)', txt(() => p.id, () => { }, { mono: true, change: v => { v = v.trim(); if (!/^[a-z][a-z0-9_]*$/.test(v)) { toast('ID는 영문 소문자로 시작하고 영문 소문자·숫자·_만 쓸 수 있습니다', true); renderInspector(); return } if (D().phases.some((x, i) => x.id === v && i !== st.phase)) { toast('이미 쓰는 ID입니다', true); renderInspector(); return } const old = p.id; mut(d => { P(d).id = v; unlinkQuiz(d, old, v) }, true) } }), '퀴즈가 단계를 가리킬 때 쓰는 이름입니다. 바꾸면 퀴즈 연결도 함께 바뀝니다.'),
     h('div', { class: 'btns' }, h('button', { onclick: () => { st.tab = 'anim'; renderAll() } }, `이 단계의 애니메이션 편집 → (${p.actions.length}개)`)));
+}
+
+// ================================================================ more tools: path patterns, clipboard, rotate
+// Generated route keys use crater variables so they follow the crater size.
+const PATTERNS = {
+  zigzag: '왕복 패스 (다짐·청소처럼 줄 맞춰 오가기)',
+  perimeter: '사각형 둘레 한 바퀴 (절단선 따라)',
+  shuttle: '두 지점 왕복 (첫 지점 ↔ 마지막 지점)',
+  hold: '한 자리에서 대기',
+};
+const num3 = v => +(+v).toFixed(3);
+const off = (base, m) => m === 0 ? base : `${base}${m > 0 ? '+' : '-'}${Math.abs(m)}`;
+function makePattern(kind, o, keys) {
+  const u0 = o.u0, u1 = o.u1, out = [];
+  if (kind === 'zigzag') {
+    const n = Math.max(1, Math.round(o.n)); const span = u1 - u0; const turn = span / n * 0.18;
+    for (let i = 0; i < n; i++) {
+      const f = n === 1 ? 0 : -o.w + 2 * o.w * i / (n - 1); const z = f === 0 ? 0 : `${num3(f)}*S`;
+      const a = u0 + span * i / n, b = u0 + span * (i + 1) / n - (i < n - 1 ? turn : 0);
+      const [p, q] = (i % 2 === 0) !== !!o.flip ? [off('-S', -o.m), off('S', o.m)] : [off('S', o.m), off('-S', -o.m)];
+      const pa = o.axis === 'z' ? { x: z, z: p } : { x: p, z }, pb = o.axis === 'z' ? { x: z, z: q } : { x: q, z };
+      out.push(Object.assign({ u: num3(a) }, pa), Object.assign({ u: num3(b), ease: 'linear' }, pb, o.reverse && i % 2 ? { rev: true } : {}));
+    }
+  } else if (kind === 'perimeter') {
+    const c = off('S', o.m), nc = off('-S', -o.m); const pts = [[nc, nc], [c, nc], [c, c], [nc, c], [nc, nc]];
+    pts.forEach((p, i) => out.push(Object.assign({ u: num3(u0 + (u1 - u0) * i / 4), x: p[0], z: p[1] }, i ? { ease: 'linear' } : {})));
+  } else if (kind === 'shuttle') {
+    const A = keys[0] || { x: '-S-8', z: 0 }, B = keys[keys.length - 1] || { x: '-R', z: 0 }; const n = Math.max(1, Math.round(o.n));
+    for (let i = 0; i <= 2 * n; i++) { const P = i % 2 ? B : A; out.push(Object.assign({ u: num3(u0 + (u1 - u0) * i / (2 * n)), x: P.x, z: P.z }, i && i % 2 === 0 && o.reverse ? { rev: true } : {})) }
+  } else if (kind === 'hold') {
+    const P = keys[0] || { x: 0, z: 0 }; out.push({ u: num3(u0), x: P.x, z: P.z }, { u: num3(u1), x: P.x, z: P.z });
+  }
+  return out;
+}
+function patternPanel(a, Aa) {
+  const o = Object.assign({ kind: 'zigzag', n: 4, w: 0.6, m: 4, axis: 'x', u0: 0.1, u1: 0.9, reverse: false, flip: false }, store.get('radr.editor.pattern', {}));
+  const save = () => store.set('radr.editor.pattern', o);
+  const box = h('div', {});
+  const draw = () => {
+    box.innerHTML = '';
+    box.append(field('모양', sel(() => o.kind, v => { o.kind = v; save(); draw() }, opts(PATTERNS))));
+    if (o.kind === 'zigzag') box.append(h('div', { class: 'grid3' },
+      field('줄 수', num(() => o.n, v => { o.n = v; save() }, { min: 1, step: 1 })),
+      field('폭 (×S)', num(() => o.w, v => { o.w = v; save() }, { min: 0, step: 0.05 }), '1 = 절단선까지'),
+      field('방향', sel(() => o.axis, v => { o.axis = v; save() }, [['x', '좌우로 오감'], ['z', '앞뒤로 오감']]))));
+    if (o.kind === 'zigzag' || o.kind === 'perimeter') box.append(field('절단선에서 바깥 여유 (m)', num(() => o.m, v => { o.m = v; save() }, { step: 0.5 }), o.kind === 'perimeter' ? '0 = 절단선 위를 정확히 지남' : '장비가 크레이터를 지나 이만큼 더 나간 뒤 돌아옴'));
+    if (o.kind === 'shuttle') box.append(field('왕복 횟수', num(() => o.n, v => { o.n = v; save() }, { min: 1, step: 1 })));
+    box.append(h('div', { class: 'grid2' }, field('시작 시점', num(() => o.u0, v => { o.u0 = v; save() }, { min: 0, max: 1, step: 0.01 })), field('끝 시점', num(() => o.u1, v => { o.u1 = v; save() }, { min: 0, max: 1, step: 0.01 }))));
+    if (o.kind === 'zigzag' || o.kind === 'shuttle') box.append(chk(() => o.reverse, v => { o.reverse = v; save() }, '돌아올 때는 후진으로 (돌지 않고)'));
+    box.append(h('div', { class: 'btns' }, h('button', { class: 'pri sm', onclick: () => {
+      if (!(o.u0 < o.u1)) { toast('시작 시점이 끝 시점보다 앞서야 합니다', true); return }
+      if ((a.keys || []).length > 2 && !confirm(`지금 있는 지점 ${a.keys.length}개를 새 경로로 바꿀까요? (되돌리기 가능)`)) return;
+      const ks = makePattern(o.kind, o, a.keys || []);
+      mut(d => { const A = Aa(d); A.keys = ks; if (A.trip) A.trip = [Math.min(A.trip[0], Math.max(0, o.u0 - 0.06)), Math.max(A.trip[1], Math.min(1, o.u1 + 0.06))] }, true);
+      st.key = 0; renderAll(); toast(`경로 ${ks.length}개 지점을 만들었습니다. 번호 점을 끌어 다듬으세요.`);
+    } }, '경로 만들기')));
+  };
+  draw();
+  return h('details', {}, h('summary', {}, '경로 자동 만들기 (왕복·둘레·대기)'), h('div', { class: 'note', style: 'margin-top:6px' }, box));
+}
+
+// clipboard for actions (kept in the browser so it works across phases and reloads)
+function copyActions(list) { store.set('radr.editor.clip', list); toast(`액션 ${list.length}개를 복사했습니다. 다른 단계에서 「붙여넣기」를 누르세요.`); renderList() }
+function pasteActions() {
+  const list = store.get('radr.editor.clip', []); if (!list.length) { toast('복사한 액션이 없습니다'); return }
+  const missing = list.filter(a => !actorById(a.actor)); if (missing.length) { toast('복사한 대상 중 지금 없는 장비·인력이 있어 그 액션은 건너뜁니다', true) }
+  const ok = list.filter(a => actorById(a.actor));
+  mut(d => { const P = d.phases[st.phase]; ok.forEach(a => { P.actions.push(clone(a)); const ac = d.actors.find(x => x.id === a.actor); if (ac && ac.kind === 'equipment' && !P.equip.includes(a.actor)) P.equip.push(a.actor) }) }, true);
+  st.act = curPhase().actions.length - 1; st.proc = null; st.key = null; renderAll(); toast(`액션 ${ok.length}개를 붙여넣었습니다`);
+}
+// [ and ] turn the selected parking spot or the selected route point's stop heading by 15°
+function rotateSel(e) {
+  if (e.key !== '[' && e.key !== ']') return false; const d15 = e.key === ']' ? 15 : -15; const norm = a => ((Math.round(a) % 360) + 540) % 360 - 180;
+  const p = curPhase(); const a = st.tab === 'anim' && p && st.act !== null && st.act !== 'new' ? p.actions[st.act] : null;
+  if (a && a.type === 'move' && st.key !== null && a.keys[st.key]) { mut(d => { const K = d.phases[st.phase].actions[st.act].keys[st.key]; K.a = norm((K.a ?? 0) + d15) }); toast(`지점 ${st.key + 1} 정지 방향 ${curPhase().actions[st.act].keys[st.key].a}°`); clearTimeout(nudge.t); nudge.t = setTimeout(() => renderInspector(), 300); return true }
+  const ac = st.tab === 'actors' && actorById(st.actor);
+  if (ac && ac.park) { mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.a = norm((A.park.a ?? 90) + d15) }); clearTimeout(nudge.t); nudge.t = setTimeout(() => renderInspector(), 300); return true }
+  return false;
 }
 
 // ================================================================ drag & drop into the preview
@@ -592,13 +672,15 @@ function listAnim(L, F) {
   const byActor = new Map(); p.actions.forEach((a, i) => { if (!byActor.has(a.actor)) byActor.set(a.actor, []); byActor.get(a.actor).push([a, i]) });
   [...byActor.keys()].sort((x, y) => KIND_ORDER.indexOf(actorById(x)?.kind) - KIND_ORDER.indexOf(actorById(y)?.kind)).forEach(id => {
     const ac = actorById(id);
-    L.append(h('div', { class: 'grp' }, h('span', {}, (ac ? ac.name : id + ' (없는 대상)')), h('span', { class: 'badge' }, ac ? C.KINDS[ac.kind] : '!')));
+    L.append(h('div', { class: 'grp' }, h('span', {}, (ac ? ac.name : id + ' (없는 대상)')), h('span', { class: 'row fix', style: 'gap:4px' }, h('button', { class: 'sm ghost', title: '이 대상의 이 단계 액션을 모두 복사', onclick: () => copyActions(byActor.get(id).map(([a]) => clone(a))) }, '모두 복사'), h('span', { class: 'badge' }, ac ? C.KINDS[ac.kind] : '!'))));
     byActor.get(id).forEach(([a, i]) => L.append(h('div', { class: 'item act' + (st.act === i ? ' on' : ''), onclick: () => { st.act = i; st.proc = null; st.key = null; st.actor = a.actor; const u = a.type === 'move' ? (a.keys?.[0]?.u ?? 0) : (a.from ?? 0); seekPhaseU(st.phase, u + 0.001); renderAll() } },
       h('span', { class: 'n' }, ACT_ICON[a.type] || '•'), h('span', { class: 't' }, C.ACTIONS[a.type] || a.type), h('span', { class: 'm' }, actionSummary(a)))));
   });
   if (!p.actions.length) L.append(h('div', { class: 'empty' }, '이 단계에는 아직 움직임이 없습니다.\n아래 「+ 액션 추가」로 시작하세요.'));
   F.append(h('button', { class: 'pri', onclick: () => { st.act = 'new'; st.proc = null; renderInspector() } }, '+ 액션 추가'), h('button', { onclick: addProcess }, '+ 공사 효과'),
-    h('button', { onclick: dupAction, disabled: st.act === null || st.act === 'new' }, '복제'), h('button', { class: 'danger', onclick: delSelected, disabled: st.act === null && st.proc === null }, '삭제'));
+    h('button', { onclick: dupAction, disabled: st.act === null || st.act === 'new' }, '복제'),
+    h('button', { title: '고른 액션을 복사 (다른 단계에 붙여넣기)', disabled: st.act === null || st.act === 'new', onclick: () => copyActions([clone(curPhase().actions[st.act])]) }, '복사'),
+    h('button', { title: '복사한 액션을 이 단계에 붙여넣기', disabled: !store.get('radr.editor.clip', []).length, onclick: pasteActions }, `붙여넣기${store.get('radr.editor.clip', []).length ? ' (' + store.get('radr.editor.clip', []).length + ')' : ''}`), h('button', { class: 'danger', onclick: delSelected, disabled: st.act === null && st.proc === null }, '삭제'));
 }
 function addProcess() {
   const used = new Set(curPhase().process.map(x => x.effect)); const eff = Object.keys(C.EFFECTS).find(e => !used.has(e)) || 'exc';
@@ -679,6 +761,7 @@ function edMove(I, a, Aa, ac) {
     a.trip ? winFields(() => a.trip.slice(), w => mut(d => Aa(d).trip = w), ['출동 시점', '복귀 완료 시점']) : null);
   else I.append(h('div', { class: 'note' }, '사람·소품·항공기는 첫 지점부터 마지막 지점까지의 구간에만 화면에 나타납니다.'));
   I.append(field('고정 방향 (°, 선택)', num(() => a.facing, v => mut(d => { if (v === undefined) delete Aa(d).facing; else Aa(d).facing = v }), { allowEmpty: true, ph: '비우면 진행 방향을 바라봄' }), '옆걸음·평탄 작업처럼 진행 방향과 다른 쪽을 보게 할 때. 0° = +x(오른쪽), 90° = 화면 안쪽(-z)'));
+  I.append(patternPanel(a, Aa));
   I.append(h('h3', {}, '지나갈 지점 (키프레임)'));
   const keys = a.keys || [];
   const tb = h('table', { class: 'keys' }, h('tr', {}, h('th', {}, '#'), h('th', {}, '시점 u'), h('th', {}, 'x'), h('th', {}, 'z'), h('th', {}, '움직임'), h('th', {})));
@@ -1023,6 +1106,9 @@ function inspHelp(I) {
       h('li', {}, '미리보기의 번호 점 끌기: 지점 위치 (같은 자리의 점 「1·2」는 함께 움직임)'),
       h('li', {}, '바닥 더블클릭: 지금 시점에 지점 추가 · 방향키: 선택한 점 0.1 m (Shift 1 m, Alt 0.01 m)'),
       h('li', {}, '「0.5 m 격자」를 켜면 끌 때 반듯하게 맞춰짐'),
+      h('li', {}, '[ ] 키: 선택한 지점의 정지 방향 · 대기 위치 방향을 15°씩 회전'),
+      h('li', {}, '「경로 자동 만들기」: 왕복 패스·사각형 둘레·두 지점 왕복·대기를 한 번에'),
+      h('li', {}, '「이 단계 반복」을 켜고 재생하면 고르는 단계만 계속 돌려 봄'),
       h('li', {}, '타임라인의 ◆를 좌우로 끌기: 키 시점 조정'),
       h('li', {}, '그래프의 점 끌기: 관절 각도·효과 진행도 조정 (Shift = 값만)'),
       h('li', {}, '숫자 칸 + ↑↓ 키, 슬라이더'),
@@ -1033,7 +1119,8 @@ function inspHelp(I) {
       h('li', {}, '움직이는 부품(붐·암·버킷 등)이 파일 안에서 별도 부품(노드)으로 나뉘어 있어야 관절로 움직일 수 있습니다'),
       h('li', {}, '앞쪽이 +x를 보지 않으면 「방향 보정」으로 맞춥니다')),
     h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 잘못 반영했다면 「저장·배포 → 변경 기록」에서 이전 버전을 불러와 다시 반영하면 됩니다.'),
-    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 (입력 칸 밖에서)')));
+    h('h3', {}, '액션 복사'), h('p', {}, '「애니메이션」에서 액션을 고르고 「복사」(또는 장비 이름 옆 「모두 복사」) → 다른 단계를 고르고 「붙여넣기」. 같은 동작을 여러 단계에 쓸 때 편합니다.'),
+    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 · ', h('kbd', {}, '←↑↓→'), ' 지점 이동 · ', h('kbd', {}, '[ ]'), ' 방향 회전 (입력 칸 밖에서)')));
 }
 
 // ================================================================ keyboard, boot
@@ -1042,7 +1129,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo() }
   else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
-  else if (!typing && nudge(e)) e.preventDefault();
+  else if (!typing && (nudge(e) || rotateSel(e))) e.preventDefault();
   else if (e.key === 'Escape' && !$('#pickBanner').hidden) $('#pickCancel').click();
 });
 $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;

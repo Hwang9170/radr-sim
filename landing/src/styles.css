@@ -270,3 +270,13 @@ table.mini td:last-child { text-align: right; font-family: var(--mono); color: v
   .brand span { font-size: 14px; }
   .nav .btn.sm { padding: 6px 10px; font-size: 13px; }
 }
+
+/* maintenance section */
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}
+.flow{list-style:none;padding:0;margin:24px 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;counter-reset:f}
+.flow li{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--panel);counter-increment:f;min-width:0}
+.flow li::before{content:counter(f);display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:13px;margin-bottom:8px}
+.flow b{display:block;margin-bottom:4px}
+.flow p{margin:0;color:var(--muted);font-size:14px}
+@media (max-width:900px){.flow{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:520px){.flow{grid-template-columns:minmax(0,1fr)}}
