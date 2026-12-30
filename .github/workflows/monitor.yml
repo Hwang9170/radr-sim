@@ -18,7 +18,7 @@ jobs:
     env:
       BASE_URL: https://hwang9170.github.io/radr-sim/
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 페이지와 외부 라이브러리 응답 확인
         run: |
           set -e
