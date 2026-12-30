@@ -1,0 +1,925 @@
+/* RADR 유지보수 도구 — edits docs/sim/scenario.json with a live preview and publishes it to GitHub.
+   Data model and validation live in ../sim/scenario-core.js (shared with the simulator and the tests). */
+'use strict';
+const C = window.RADRCore;
+const $ = s => document.querySelector(s);
+const clone = o => JSON.parse(JSON.stringify(o));
+const r3 = v => Math.round(v * 1000) / 1000;
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v) } catch (e) { return d } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) { toast('브라우저 저장 공간에 저장하지 못했습니다', true) } },
+  del(k) { try { localStorage.removeItem(k) } catch (e) { } }
+};
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(9)) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+function toast(msg, bad) { const d = h('div', { class: 'toast' + (bad ? ' bad' : '') }, msg); $('#toasts').append(d); setTimeout(() => d.remove(), bad ? 6000 : 3200) }
+const pad2 = i => String(i).padStart(2, '0');
+
+// ---------------------------------------------------------------- state
+const SITE = { owner: 'hwang9170', repo: 'radr-sim', branch: 'main', path: 'docs/sim/scenario.json' };
+const st = {
+  data: null, remoteStr: '', baseSha: null,
+  tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
+  undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
+  gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
+  nodes: {}, history: null
+};
+const D = () => st.data;
+const curPhase = () => D().phases[st.phase];
+const actorById = id => D().actors.find(a => a.id === id);
+
+// ---------------------------------------------------------------- mutations, undo, draft
+function mut(fn, structural) {
+  const now = Date.now();
+  if (now - st.lastUndo > 700) { st.undo.push(JSON.stringify(st.data)); if (st.undo.length > 200) st.undo.shift(); st.redo = [] }
+  st.lastUndo = now;
+  fn(st.data);
+  afterChange(structural);
+}
+function afterChange(structural) {
+  store.set('radr.editor.draft', st.data);
+  pushPreview(); updateStatus();
+  if (structural) renderAll(); else { renderList(); renderTimeline() }
+}
+function undo() { if (!st.undo.length) return; st.redo.push(JSON.stringify(st.data)); st.data = JSON.parse(st.undo.pop()); st.lastUndo = 0; fixSel(); afterChange(true); toast('되돌렸습니다') }
+function redo() { if (!st.redo.length) return; st.undo.push(JSON.stringify(st.data)); st.data = JSON.parse(st.redo.pop()); st.lastUndo = 0; fixSel(); afterChange(true) }
+function fixSel() {
+  const d = D(); st.phase = Math.max(0, Math.min(st.phase, d.phases.length - 1));
+  if (st.actor && !actorById(st.actor)) st.actor = null;
+  const p = curPhase(); if (!p || st.act === null || !p.actions[st.act]) st.act = null; if (!p || st.proc === null || !p.process[st.proc]) st.proc = null;
+  const ql = (d.quiz && d.quiz[st.quizSet]) || []; st.quiz = Math.max(0, Math.min(st.quiz, ql.length - 1));
+}
+function updateStatus() {
+  const s = $('#status'); const same = C.format(st.data) === st.remoteStr;
+  s.textContent = same ? '사이트 버전과 같음' : '편집 중 · 아직 사이트에 반영되지 않은 변경이 있습니다 (자동 저장됨)';
+  s.classList.toggle('dirty', !same);
+  $('#bUndo').disabled = !st.undo.length; $('#bRedo').disabled = !st.redo.length;
+}
+
+// ---------------------------------------------------------------- live preview (same-origin iframe running the real simulator)
+window.RADR_EDITOR_DATA = () => clone(st.data);
+window.RADR_EDITOR_BLOBS = {};
+const modelSig = d => JSON.stringify(d.actors.map(a => [a.id, a.kind, a.model]));
+function loadFrame() { st.sim = null; st.modelSig = modelSig(st.data); $('#preview').src = '../sim/index.html?edit=1' }
+$('#preview').addEventListener('load', () => {
+  const w = $('#preview').contentWindow; let tries = 0;
+  const tick = () => {
+    if (w.RADR_EDIT) {
+      st.sim = w.RADR_EDIT; st.sim.panels($('#simPanels').checked); st.sim.play(false); st.sim.autoCam($('#autoCam').checked);
+      st.sim.onSelect(id => { if (st.tab === 'actors' || st.tab === 'anim') { st.actor = id; if (st.tab === 'actors') renderAll(); else renderList() } });
+      const sz = document.querySelector('#sizeSeg .on'); if (sz && sz.dataset.s !== 'medium') st.sim.size(sz.dataset.s);
+      if (st.resume) { st.sim.setTime(st.resume.t); st.resume = null } else st.sim.seek(st.phase, 0.02);
+      refreshOverlay();
+    } else if (tries++ < 300) setTimeout(tick, 100);
+  };
+  tick();
+});
+let ppTimer = 0;
+function pushPreview() {
+  clearTimeout(ppTimer);
+  ppTimer = setTimeout(() => {
+    if (!st.sim) return;
+    const sig = modelSig(st.data);
+    if (sig !== st.modelSig) { st.resume = st.sim.state(); loadFrame(); return }
+    try { st.sim.apply(clone(st.data)); refreshOverlay() } catch (e) { console.error(e); toast('미리보기 오류: ' + e.message, true) }
+  }, 90);
+}
+function refreshOverlay() {
+  if (!st.sim) return;
+  const p = curPhase(); const a = st.act !== null && p ? p.actions[st.act] : null;
+  if ((st.tab === 'anim' || st.tab === 'actors') && (a || st.actor)) st.sim.showPath(a ? a.actor : st.actor, st.tab === 'anim' ? st.phase : -1, a ? st.act : -1);
+  else st.sim.showPath(null);
+}
+function seekPhaseU(i, u) { if (st.sim) st.sim.seek(i, Math.max(0, Math.min(0.9999, u))) }
+function simState() { return st.sim ? st.sim.state() : null }
+function pick() {
+  if (!st.sim) return Promise.reject(new Error('미리보기가 아직 준비되지 않았습니다'));
+  $('#pickBanner').hidden = false;
+  return st.sim.pick().finally(() => { $('#pickBanner').hidden = true });
+}
+$('#pickCancel').onclick = () => { if (st.sim) st.sim.cancelPick(); $('#pickBanner').hidden = true };
+$('#simPanels').onchange = e => st.sim && st.sim.panels(e.target.checked);
+$('#autoCam').onchange = e => st.sim && st.sim.autoCam(e.target.checked);
+document.querySelectorAll('#sizeSeg button').forEach(b => b.onclick = () => { document.querySelectorAll('#sizeSeg button').forEach(x => x.classList.toggle('on', x === b)); if (st.sim) { st.sim.size(b.dataset.s); refreshOverlay() } renderInspector() });
+document.querySelectorAll('#speedSeg button').forEach(b => b.onclick = () => { document.querySelectorAll('#speedSeg button').forEach(x => x.classList.toggle('on', x === b)); if (st.sim) st.sim.speed(+b.dataset.v) });
+
+// ---------------------------------------------------------------- timeline under the preview
+function phaseStarts() { const out = []; let t = 0; D().phases.forEach(p => { out.push(t); t += +p.dur || 0 }); return { starts: out, total: t } }
+function renderTimeline() {
+  const tr = $('#tlTrack'); tr.querySelectorAll('.seg,.tlKey,.tlWin').forEach(e => e.remove());
+  const { starts, total } = phaseStarts(); if (!total) return;
+  D().phases.forEach((p, i) => {
+    const seg = h('div', { class: 'seg' + (i === st.phase && st.tab !== 'quiz' ? ' sel' : ''), style: `flex:${p.dur} 0 0`, title: p.title }, h('span', {}, pad2(i) + ' ' + p.title));
+    tr.insertBefore(seg, $('#tlHead'));
+  });
+  // keyframe markers of the selected action / effect (drag sideways to retime)
+  const p = curPhase(); if (!p || st.tab !== 'anim') return;
+  const ps = starts[st.phase], pd = +p.dur;
+  const X = u => ((ps + pd * u) / total * 100) + '%';
+  const a = st.act !== null ? p.actions[st.act] : null, pr = st.proc !== null ? p.process[st.proc] : null;
+  let marks = [];
+  if (a && a.type === 'move') marks = (a.keys || []).map((k, n) => ({ u: k.u, n }));
+  else if (a && a.type === 'joint') { const f = a.from ?? 0, t = a.to ?? 1, rep = a.repeat || 1; marks = (a.keys || []).map((k, n) => ({ u: f + (t - f) * k[0] / rep, n })) }
+  else if (pr) marks = (pr.keys || []).map((k, n) => ({ u: k[0], n }));
+  if (a && a.type !== 'move') tr.append(h('div', { class: 'tlWin', style: `left:${X(a.from ?? 0)};width:${(pd * ((a.to ?? 1) - (a.from ?? 0))) / total * 100}%` }));
+  if (a && a.type === 'move' && a.trip) tr.append(h('div', { class: 'tlWin', style: `left:${X(a.trip[0])};width:${(pd * (a.trip[1] - a.trip[0])) / total * 100}%` }));
+  marks.forEach(m => {
+    const el = h('div', { class: 'tlKey' + (st.key === m.n ? ' on' : ''), style: `left:${X(m.u)}`, title: `키 ${m.n + 1}` });
+    el.addEventListener('pointerdown', ev => {
+      ev.stopPropagation(); el.setPointerCapture(ev.pointerId); st.key = m.n; renderInspector();
+      const rect = tr.getBoundingClientRect();
+      const move = e2 => {
+        const tt = (e2.clientX - rect.left) / rect.width * total; let u = (tt - ps) / pd; u = Math.max(0, Math.min(1, u));
+        mut(d => {
+          const P = d.phases[st.phase];
+          if (a && a.type === 'move') { const ks = P.actions[st.act].keys; const lo = m.n ? ks[m.n - 1].u : 0, hi = m.n < ks.length - 1 ? ks[m.n + 1].u : 1; ks[m.n].u = r3(Math.max(lo, Math.min(hi, u))) }
+          else if (a && a.type === 'joint') { const A = P.actions[st.act]; const f = A.from ?? 0, t = A.to ?? 1, rep = A.repeat || 1; let c = (u - f) / (t - f) * rep; const ks = A.keys; const lo = m.n ? ks[m.n - 1][0] : 0, hi = m.n < ks.length - 1 ? ks[m.n + 1][0] : 1; ks[m.n][0] = r3(Math.max(lo, Math.min(hi, c))) }
+          else if (pr) { const ks = P.process[st.proc].keys; const lo = m.n ? ks[m.n - 1][0] : 0, hi = m.n < ks.length - 1 ? ks[m.n + 1][0] : 1; ks[m.n][0] = r3(Math.max(lo, Math.min(hi, u))) }
+        });
+        seekPhaseU(st.phase, u);
+      };
+      const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); renderInspector() };
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
+    });
+    tr.append(el);
+  });
+}
+{
+  const tr = $('#tlTrack'); let drag = false;
+  const seekAt = e => { const r = tr.getBoundingClientRect(); const { total } = phaseStarts(); if (st.sim) st.sim.setTime(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total) };
+  tr.addEventListener('pointerdown', e => { drag = true; tr.setPointerCapture(e.pointerId); if (st.sim) st.sim.play(false); seekAt(e) });
+  tr.addEventListener('pointermove', e => { if (drag) seekAt(e) });
+  tr.addEventListener('pointerup', () => { drag = false });
+  $('#tlPlay').onclick = () => { const s = simState(); if (s) st.sim.play(!s.playing) };
+  setInterval(() => {
+    const s = simState(); if (!s) return; const { total } = phaseStarts();
+    $('#tlHead').style.left = (s.t / (total || 1) * 100) + '%';
+    $('#tlPlay').textContent = s.playing ? '❚❚' : '▶';
+    const p = D().phases[s.phase];
+    $('#tlInfo').textContent = `단계 ${pad2(s.phase)} · u ${s.u.toFixed(3)} · ${s.t.toFixed(1)}s`;
+    $('#tlInfo').title = p ? p.title : '';
+  }, 120);
+}
+
+// ---------------------------------------------------------------- small form widgets
+function field(label, input, hint) { return h('div', { class: 'f' }, label ? h('label', {}, label) : null, input, hint ? h('div', { class: 'hint' }, hint) : null) }
+function txt(get, set, o = {}) {
+  const el = h(o.multi ? 'textarea' : 'input', { value: get() ?? '', placeholder: o.ph || '', class: o.mono ? 'mono' : '', rows: o.rows });
+  el.addEventListener('input', () => set(el.value)); if (o.change) el.addEventListener('change', () => o.change(el.value)); return el;
+}
+function num(get, set, o = {}) {
+  const el = h('input', { type: 'number', value: get() ?? '', step: o.step ?? 'any', min: o.min, max: o.max, placeholder: o.ph || '' });
+  el.addEventListener('input', () => { if (el.value === '') { if (o.allowEmpty) set(undefined); return } const v = +el.value; if (isFinite(v)) set(v) });
+  if (o.after) el.addEventListener('change', o.after); return el;
+}
+function slider(get, set, o = {}) {
+  const min = o.min ?? 0, max = o.max ?? 1, step = o.step ?? 0.01;
+  const r = h('input', { type: 'range', min, max, step, value: get() ?? min });
+  const n = h('input', { type: 'number', min, max, step, value: get() ?? min });
+  r.addEventListener('input', () => { n.value = r.value; set(+r.value) });
+  n.addEventListener('input', () => { if (n.value === '' || !isFinite(+n.value)) return; r.value = n.value; set(+n.value) });
+  if (o.after) { r.addEventListener('change', o.after); n.addEventListener('change', o.after) }
+  return h('div', { class: 'sl' }, r, n);
+}
+function sel(get, set, opts, o = {}) {
+  const el = h('select', {}, opts.map(([v, l]) => h('option', { value: v, selected: String(get() ?? '') === String(v) }, l)));
+  el.addEventListener('change', () => set(el.value)); return el;
+}
+function chk(get, set, label) { const el = h('input', { type: 'checkbox', checked: !!get() }); el.addEventListener('change', () => set(el.checked)); return h('label', { class: 'chk' }, el, label) }
+function colorIn(get, set) { const el = h('input', { type: 'color', value: get() || '#888888' }); el.addEventListener('input', () => set(el.value)); return el }
+function vars() { const s = document.querySelector('#sizeSeg .on'); return C.craterVars(s ? s.dataset.s : 'medium', D().lane) }
+function exprIn(get, set, o = {}) {
+  const el = h('input', { value: get() ?? '', class: 'mono', placeholder: o.ph || '' });
+  const calc = h('span', { class: 'calc' });
+  const show = () => { const v = el.value.trim(); if (v === '') { calc.textContent = ''; el.classList.remove('bad'); return } try { const x = C.evalExpr(isFinite(+v) ? +v : v, vars()); calc.textContent = isFinite(+v) ? '' : '= ' + x.toFixed(2) + ' m'; el.classList.remove('bad'); el.title = '' } catch (e) { calc.textContent = '수식 오류'; el.classList.add('bad'); el.title = e.message } };
+  el.addEventListener('input', () => { show(); const v = el.value.trim(); if (v === '') { if (o.allowEmpty) set(undefined); return } try { C.evalExpr(isFinite(+v) ? +v : v, vars()); set(isFinite(+v) ? +v : v) } catch (e) { } });
+  show(); return h('div', {}, el, calc);
+}
+function winFields(get, set, labels) {
+  // from/to as two sliders plus "now" buttons
+  const nowBtn = which => h('button', { class: 'sm', title: '미리보기의 현재 시점으로', onclick: () => { const s = simState(); if (!s || s.phase !== st.phase) { toast('미리보기 시점을 이 단계 안으로 옮긴 뒤 누르세요'); return } const w = get(); w[which] = r3(s.u); if (w[0] >= w[1]) { toast('시작이 끝보다 앞서야 합니다', true); return } set(w); renderInspector() } }, '현재');
+  return h('div', { class: 'grid2' },
+    field(labels?.[0] || '시작 시점 (단계 안 0~1)', h('div', { class: 'row' }, slider(() => get()[0], v => { const w = get(); w[0] = v; set(w) }, {}), h('span', { class: 'fix' }, nowBtn(0)))),
+    field(labels?.[1] || '끝 시점', h('div', { class: 'row' }, slider(() => get()[1], v => { const w = get(); w[1] = v; set(w) }, {}), h('span', { class: 'fix' }, nowBtn(1)))));
+}
+const opts = obj => Object.entries(obj);
+
+// ---------------------------------------------------------------- render shell
+function renderAll() { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === st.tab)); renderList(); renderInspector(); renderTimeline(); refreshOverlay(); updateStatus() }
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; st.key = null; if (st.tab === 'deploy') st.history = null; renderAll() });
+function renderList() {
+  const L = $('#list'), F = $('#listFoot'); const keepScroll = L.scrollTop; L.innerHTML = ''; F.innerHTML = '';
+  ({ phases: listPhases, actors: listActors, anim: listAnim, quiz: listQuiz, deploy: listDeploy, help: listHelp })[st.tab](L, F);
+  L.scrollTop = keepScroll;
+}
+function renderInspector() {
+  const I = $('#insp'); const keep = $('#right').scrollTop; I.innerHTML = '';
+  try { ({ phases: inspPhase, actors: inspActor, anim: inspAnim, quiz: inspQuiz, deploy: inspDeploy, help: inspHelp })[st.tab](I) } catch (e) { console.error(e); I.append(h('div', { class: 'note bad' }, '이 항목을 표시하지 못했습니다: ' + e.message)) }
+  $('#right').scrollTop = keep;
+}
+
+// ================================================================ 공정 순서 (phases)
+function listPhases(L, F) {
+  const ps = D().phases;
+  ps.forEach((p, i) => {
+    const it = h('div', { class: 'item' + (i === st.phase ? ' on' : ''), draggable: true, onclick: () => { st.phase = i; seekPhaseU(i, 0.02); renderAll() } },
+      h('span', { class: 'n' }, pad2(i)), h('span', { class: 't' }, p.title || '(제목 없음)'), h('span', { class: 'm' }, `${p.real}분`),
+      h('span', { class: 'mv' }, h('button', { title: '위로', onclick: e => { e.stopPropagation(); movePhase(i, i - 1) } }, '↑'), h('button', { title: '아래로', onclick: e => { e.stopPropagation(); movePhase(i, i + 1) } }, '↓')));
+    it.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', i); it.classList.add('drag') });
+    it.addEventListener('dragend', () => it.classList.remove('drag'));
+    it.addEventListener('dragover', e => { e.preventDefault(); it.classList.add('over') });
+    it.addEventListener('dragleave', () => it.classList.remove('over'));
+    it.addEventListener('drop', e => { e.preventDefault(); it.classList.remove('over'); const from = +e.dataTransfer.getData('text/plain'); movePhase(from, i) });
+    L.append(it);
+  });
+  L.append(h('p', { class: 'muted', style: 'font-size:12px;margin:10px 4px' }, '끌어서 놓거나 ↑↓로 순서를 바꿉니다. 각 단계의 장비 움직임은 단계와 함께 옮겨집니다.'));
+  F.append(h('button', { onclick: addPhase }, '+ 단계 추가'), h('button', { onclick: dupPhase }, '복제'), h('button', { class: 'danger', onclick: delPhase }, '삭제'));
+}
+function movePhase(from, to) {
+  const ps = D().phases; if (to < 0 || to >= ps.length || from === to) return;
+  mut(d => { const [p] = d.phases.splice(from, 1); d.phases.splice(to, 0, p) }, true); st.phase = to; renderAll(); seekPhaseU(to, 0.02);
+}
+function uniqueId(base, taken) { let id = base, n = 2; while (taken.has(id)) id = base + '_' + n++; return id }
+function addPhase() {
+  const ids = new Set(D().phases.map(p => p.id)); const id = uniqueId('phase', ids);
+  mut(d => d.phases.splice(st.phase + 1, 0, { id, title: '새 단계', en: '', real: 10, dur: 10, goal: '', steps: [], meter: { label: '진행', type: 'progress' }, equip: [], dust: false, process: [], actions: [] }), true);
+  st.phase++; renderAll(); toast('새 단계를 추가했습니다. 오른쪽에서 이름과 길이를 정하고, 「애니메이션」 탭에서 움직임을 넣으세요.');
+}
+function dupPhase() {
+  const p = curPhase(); const ids = new Set(D().phases.map(x => x.id)); const c = clone(p); c.id = uniqueId(p.id + '_copy', ids); c.title = p.title + ' (복사본)';
+  mut(d => d.phases.splice(st.phase + 1, 0, c), true); st.phase++; renderAll();
+}
+function delPhase() {
+  const p = curPhase(); if (D().phases.length <= 1) { toast('마지막 단계는 지울 수 없습니다', true); return }
+  const refs = quizRefs(p.id);
+  if (!confirm(`「${p.title}」 단계를 삭제할까요?\n이 단계의 애니메이션 ${p.actions.length}개와 공사 효과 ${p.process.length}개도 함께 삭제됩니다.${refs ? `\n이 단계를 가리키는 퀴즈 ${refs}문항의 연결이 해제됩니다.` : ''}\n(되돌리기로 복구할 수 있습니다)`)) return;
+  mut(d => { d.phases.splice(st.phase, 1); unlinkQuiz(d, p.id) }, true); fixSel(); renderAll();
+}
+function quizRefs(id) { const q = D().quiz || {}; return [...(q.general || []), ...(q.english || [])].filter(x => x.ph === id || x.sc === id).length }
+function unlinkQuiz(d, id, to) { const q = d.quiz || {}; [...(q.general || []), ...(q.english || [])].forEach(x => { if (x.ph === id) x.ph = to || ''; if (x.sc === id) { if (to) x.sc = to; else delete x.sc } }) }
+function inspPhase(I) {
+  const p = curPhase(); if (!p) { I.append(h('div', { class: 'empty' }, '단계가 없습니다')); return }
+  const P = d => d.phases[st.phase];
+  const eqs = D().actors.filter(a => a.kind === 'equipment');
+  I.append(h('h2', {}, `단계 ${pad2(st.phase)} · ${p.title}`), h('p', { class: 'sub' }, '교육생이 보는 단계 설명과 시간을 정합니다. 움직임은 「애니메이션」 탭에서 편집합니다.'),
+    field('제목', txt(() => p.title, v => mut(d => P(d).title = v))),
+    field('영문 명칭', txt(() => p.en, v => mut(d => P(d).en = v))),
+    h('div', { class: 'grid2' },
+      field('실제 소요 시간 (분)', num(() => p.real, v => mut(d => P(d).real = v), { min: 0, step: 1 }), '화면의 「소요 45분」, T+ 시계에 쓰입니다'),
+      field('시뮬레이션 길이 (초)', num(() => p.dur, v => { if (v > 0) mut(d => P(d).dur = v) }, { min: 1, step: 0.5, after: () => renderTimeline() }), '1배속에서 이 단계가 재생되는 시간. 움직임은 비율로 따라 늘어납니다')),
+    field('목표 (한 줄 설명)', txt(() => p.goal, v => mut(d => P(d).goal = v), { multi: true, rows: 2 })),
+    field('세부 절차 (한 줄에 하나씩)', txt(() => (p.steps || []).join('\n'), v => mut(d => P(d).steps = v.split('\n').map(s => s.trim()).filter(Boolean)), { multi: true, rows: 4 })),
+    h('div', { class: 'grid2' },
+      field('계기판 이름', txt(() => p.meter?.label, v => mut(d => { P(d).meter = P(d).meter || { type: 'progress' }; P(d).meter.label = v }))),
+      field('계기판 표시', sel(() => p.meter?.type || 'progress', v => mut(d => { P(d).meter = P(d).meter || { label: '' }; P(d).meter.type = v }), opts(C.METERS)))),
+    h('h3', {}, '투입 장비'),
+    h('div', { class: 'grid2' }, eqs.map(a => chk(() => p.equip.includes(a.id), on => mut(d => { const e = P(d).equip; const i = e.indexOf(a.id); if (on && i < 0) e.push(a.id); if (!on && i >= 0) e.splice(i, 1) }), a.name))),
+    h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: () => { const used = [...new Set(p.actions.map(a => a.actor))].filter(id => actorById(id)?.kind === 'equipment'); mut(d => P(d).equip = used, true) } }, '애니메이션 기준으로 자동 채우기')),
+    h('div', { class: 'hint muted', style: 'font-size:12px' }, '투입 장비는 브리핑 카드에 표시되고, 자동 카메라가 이 장비들을 따라갑니다.'),
+    h('h3', {}, '화면 연출'),
+    chk(() => p.dust, v => mut(d => P(d).dust = v), '현장 근처를 달리는 장비 뒤로 흙먼지 날리기'),
+    h('div', { class: 'f', style: 'margin-top:10px' }, h('label', {}, '자동 카메라'),
+      h('div', { class: 'row' }, h('span', {}, p.camera ? `고정: 중심 (${p.camera.x}, ${p.camera.z}) · 거리 ${p.camera.d} m` : '장비를 따라감 (기본)'),
+        h('button', { class: 'fix sm', onclick: () => { if (!st.sim) return; const c = st.sim.camera(); mut(d => P(d).camera = c, true); toast('지금 미리보기의 카메라 위치를 이 단계에 고정했습니다') } }, '현재 화면으로 고정'),
+        p.camera ? h('button', { class: 'fix sm', onclick: () => mut(d => delete P(d).camera, true) }, '해제') : null)),
+    h('h3', {}, '고급'),
+    field('단계 ID (영문)', txt(() => p.id, () => { }, { mono: true, change: v => { v = v.trim(); if (!/^[a-z][a-z0-9_]*$/.test(v)) { toast('ID는 영문 소문자로 시작하고 영문 소문자·숫자·_만 쓸 수 있습니다', true); renderInspector(); return } if (D().phases.some((x, i) => x.id === v && i !== st.phase)) { toast('이미 쓰는 ID입니다', true); renderInspector(); return } const old = p.id; mut(d => { P(d).id = v; unlinkQuiz(d, old, v) }, true) } }), '퀴즈가 단계를 가리킬 때 쓰는 이름입니다. 바꾸면 퀴즈 연결도 함께 바뀝니다.'),
+    h('div', { class: 'btns' }, h('button', { onclick: () => { st.tab = 'anim'; renderAll() } }, `이 단계의 애니메이션 편집 → (${p.actions.length}개)`)));
+}
+
+// ================================================================ 장비·인력 (actors)
+const KIND_ORDER = ['equipment', 'person', 'prop', 'aircraft'];
+function listActors(L, F) {
+  KIND_ORDER.forEach(kind => {
+    const list = D().actors.filter(a => a.kind === kind); if (!list.length) return;
+    L.append(h('div', { class: 'grp' }, h('span', {}, `${C.KINDS[kind]} ${list.length}`)));
+    list.forEach(a => L.append(h('div', { class: 'item' + (st.actor === a.id ? ' on' : ''), onclick: () => { st.actor = a.id; renderAll(); if (st.sim && a.kind === 'equipment') st.sim.focus(a.id) } },
+      h('span', { class: 'dot', style: `background:${a.model?.color || '#888'}` }), h('span', { class: 't' }, a.name || a.id), h('span', { class: 'n' }, a.id))));
+  });
+  F.append(h('button', { onclick: () => addActor('equipment') }, '+ 장비'), h('button', { onclick: () => addActor('person') }, '+ 인력'), h('button', { onclick: () => addActor('prop') }, '+ 소품'),
+    h('button', { onclick: () => addActor('equipment', 'gltf') }, '+ 3D 모델 파일'));
+}
+function addActor(kind, base) {
+  const ids = new Set(D().actors.map(a => a.id)); const pre = { equipment: 'eq', person: 'crew', prop: 'prop', aircraft: 'air' }[kind];
+  let n = 1; while (ids.has(pre + n)) n++; const id = pre + n;
+  const eqs = D().actors.filter(a => a.kind === 'equipment'); const px = eqs.length ? Math.max(...eqs.map(a => a.park?.x ?? 0)) + 9 : -40;
+  const a = { id, kind, name: { equipment: '새 장비', person: '새 작업자', prop: '새 소품', aircraft: '새 항공기' }[kind] };
+  if (kind === 'equipment') Object.assign(a, { short: '새 장비', en: '', role: '', specs: [], model: { base: base || 'loader', color: '#c9a43a', scale: 1 }, park: { x: px, z: 40, a: 90 }, sound: 50, labelH: 4.4, ring: 1 });
+  if (kind === 'person') Object.assign(a, { label: '', model: { base: 'person', color: '#f0782a' } });
+  if (kind === 'prop') Object.assign(a, { label: '', model: { base: 'cone', color: '#ff6a1a' } });
+  if (base === 'gltf') Object.assign(a.model, { url: '', rotY: 0, offsetY: 0, joints: {}, wheels: [] });
+  mut(d => d.actors.push(a), true); st.actor = id; renderAll();
+  toast(kind === 'equipment' ? '장비를 추가했습니다. 대기 지역에 세워지며, 「애니메이션」 탭에서 움직임을 넣을 수 있습니다.' : kind === 'person' ? '작업자를 추가했습니다. 사람은 이동 경로가 있는 동안에만 화면에 나타납니다.' : '추가했습니다.');
+  if (base === 'gltf') setTimeout(() => $('#fileModel').click(), 200);
+}
+function delActor() {
+  const a = actorById(st.actor); if (!a) return;
+  const n = D().phases.reduce((s, p) => s + p.actions.filter(x => x.actor === a.id).length, 0);
+  if (!confirm(`「${a.name}」을(를) 삭제할까요?\n이 대상의 애니메이션 ${n}개도 함께 삭제됩니다. (되돌리기로 복구할 수 있습니다)`)) return;
+  mut(d => { d.actors = d.actors.filter(x => x.id !== a.id); d.phases.forEach(p => { p.actions = p.actions.filter(x => x.actor !== a.id); p.equip = p.equip.filter(x => x !== a.id) }) }, true);
+  st.actor = null; fixSel(); renderAll();
+}
+function inspActor(I) {
+  const a = actorById(st.actor);
+  if (!a) { I.append(h('h2', {}, '장비·인력'), h('p', { class: 'sub' }, '왼쪽 목록에서 고르거나, 미리보기에서 장비를 클릭하세요. 아래 버튼으로 새로 추가할 수 있습니다.'),
+    h('div', { class: 'note' }, h('b', {}, '실사 3D 모델 쓰기 · '), 'GLB/glTF 파일(예: Sketchfab, 제조사 제공 모델)을 「+ 3D 모델 파일」로 올리면 장비로 쓸 수 있습니다. 붐·버킷처럼 움직이는 부품은 파일 안의 부품 이름을 골라 관절로 연결합니다.')); return }
+  const A = d => d.actors.find(x => x.id === a.id);
+  const m = a.model || {};
+  const bases = Object.entries(C.MODELS).filter(([k, v]) => v.kind === a.kind || (a.kind === 'aircraft' && k === 'gltf'));
+  const usedIn = D().phases.map((p, i) => [i, p.actions.filter(x => x.actor === a.id).length]).filter(x => x[1]);
+  I.append(h('h2', {}, a.name || a.id), h('p', { class: 'sub' }, `${C.KINDS[a.kind]} · ID ${a.id}` + (usedIn.length ? ` · 등장 단계 ${usedIn.map(x => pad2(x[0])).join(', ')}` : ' · 아직 움직임이 없습니다')),
+    field('이름', txt(() => a.name, v => mut(d => A(d).name = v))));
+  if (a.kind === 'equipment') I.append(
+    h('div', { class: 'grid2' }, field('화면 라벨 (약칭)', txt(() => a.short, v => mut(d => A(d).short = v))), field('영문 명칭', txt(() => a.en, v => mut(d => A(d).en = v)))),
+    field('역할 설명', txt(() => a.role, v => mut(d => A(d).role = v), { multi: true, rows: 2 })),
+    h('h3', {}, '제원 (장비 카드에 표시)'), specTable(a, A));
+  else I.append(field('화면 라벨', txt(() => a.label, v => mut(d => A(d).label = v), { ph: '비워 두면 라벨 없음' })));
+  I.append(h('h3', {}, '3D 모델'),
+    field('모델 종류', sel(() => m.base, v => mut(d => { A(d).model.base = v; if (v === 'gltf') Object.assign(A(d).model, { url: A(d).model.url || '', joints: A(d).model.joints || {}, wheels: A(d).model.wheels || [] }) }, true), bases.map(([k, v]) => [k, v.label]))),
+    h('div', { class: 'grid2' }, field(a.kind === 'person' ? '조끼 색' : '색상', colorIn(() => m.color, v => mut(d => A(d).model.color = v))),
+      m.base !== 'person' ? field('크기 배율', slider(() => m.scale ?? 1, v => mut(d => A(d).model.scale = v), { min: 0.3, max: 3, step: 0.05 })) : null));
+  if (['bar', 'box'].includes(m.base)) I.append(h('div', { class: 'grid3' }, field('폭 (m)', exprIn(() => m.w, v => mut(d => A(d).model.w = v))), field('높이 (m)', exprIn(() => m.h, v => mut(d => A(d).model.h = v))), field('길이 (m)', exprIn(() => m.len, v => mut(d => A(d).model.len = v)))));
+  if (m.base === 'gltf') I.append(gltfPanel(a, A));
+  if (a.kind === 'equipment') {
+    I.append(h('h3', {}, '대기 위치 (장비 대기 지역)'),
+      h('div', { class: 'grid3' }, field('x (m)', num(() => a.park?.x, v => mut(d => A(d).park.x = v))), field('z (m)', num(() => a.park?.z, v => mut(d => A(d).park.z = v))), field('방향 (°)', num(() => a.park?.a, v => mut(d => A(d).park.a = v)))),
+      h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: () => pick().then(p => mut(d => { A(d).park.x = p.x; A(d).park.z = p.z }, true)).catch(() => { }) }, '🎯 미리보기에서 위치 찍기')),
+      h('h3', {}, '소리·표시'),
+      h('div', { class: 'grid2' }, field('엔진음 높이 (Hz)', slider(() => a.sound ?? 50, v => mut(d => A(d).sound = v), { min: 20, max: 140, step: 1 })),
+        field('작업 소리', sel(() => a.tool || '', v => mut(d => { if (v) A(d).tool = v; else delete A(d).tool }), [['', '없음'], ['saw', '절단 소리'], ['vib', '진동 소리']]))),
+      h('div', { class: 'grid2' }, field('라벨 높이 (m)', num(() => a.labelH ?? 4.4, v => mut(d => A(d).labelH = v), { step: 0.1 })), field('선택 링 크기', num(() => a.ring ?? 1, v => mut(d => A(d).ring = v), { step: 0.05 }))),
+      chk(() => a.dust !== false, v => mut(d => { if (v) delete A(d).dust; else A(d).dust = false }), '주행할 때 흙먼지 날리기'));
+  }
+  if (a.kind === 'person') I.append(h('div', { class: 'note' }, '사람은 「애니메이션」 탭에서 이동 경로를 넣은 구간에만 나타납니다. 수신호·도구 들기 같은 자세는 「자세」 액션으로 지정합니다.'));
+  I.append(h('h3', {}, '관리'), h('div', { class: 'btns' },
+    h('button', { onclick: () => { st.tab = 'anim'; if (usedIn.length) st.phase = usedIn[0][0]; renderAll() } }, '애니메이션 편집 →'),
+    h('button', { onclick: () => { const c = clone(a); const ids = new Set(D().actors.map(x => x.id)); c.id = uniqueId(a.id + '_copy', ids); c.name = a.name + ' (복사본)'; if (c.park) c.park.x += 9; mut(d => d.actors.push(c), true); st.actor = c.id; renderAll() } }, '복제'),
+    h('button', { class: 'danger', onclick: delActor }, '삭제')),
+    field('ID (영문, 고급)', txt(() => a.id, () => { }, { mono: true, change: v => renameActor(a.id, v.trim()) }), '바꾸면 애니메이션·투입 장비 연결도 함께 바뀝니다.'));
+}
+function renameActor(old, v) {
+  if (v === old) return;
+  if (!/^[a-z][a-z0-9_]*$/.test(v)) { toast('ID는 영문 소문자로 시작하고 영문 소문자·숫자·_만 쓸 수 있습니다', true); renderInspector(); return }
+  if (actorById(v)) { toast('이미 쓰는 ID입니다', true); renderInspector(); return }
+  mut(d => { d.actors.find(x => x.id === old).id = v; d.phases.forEach(p => { p.actions.forEach(x => { if (x.actor === old) x.actor = v }); p.equip = p.equip.map(x => x === old ? v : x) }) }, true);
+  st.actor = v; renderAll();
+}
+function specTable(a, A) {
+  const rows = (a.specs || []).map((s, i) => h('tr', {},
+    h('td', {}, txt(() => s[0], v => mut(d => A(d).specs[i][0] = v))), h('td', {}, txt(() => s[1], v => mut(d => A(d).specs[i][1] = v))),
+    h('td', { style: 'width:30px' }, h('button', { class: 'sm ghost', onclick: () => mut(d => A(d).specs.splice(i, 1), true) }, '✕'))));
+  return h('div', {}, h('table', { class: 'keys' }, h('tr', {}, h('th', {}, '항목'), h('th', {}, '값'), h('th', {})), rows),
+    h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => mut(d => { (A(d).specs = A(d).specs || []).push(['', '']) }, true) }, '+ 제원 줄 추가'));
+}
+
+// ---- imported 3D models (GLB) ----
+const IDB = { db: null,
+  open() { return this.db || (this.db = new Promise((res, rej) => { const r = indexedDB.open('radr-editor', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })) },
+  async put(k, v) { const db = await this.open(); return new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error) }) },
+  async all() { const db = await this.open(); return new Promise((res, rej) => { const out = {}; const tx = db.transaction('files'); const c = tx.objectStore('files').openCursor(); c.onsuccess = () => { const x = c.result; if (x) { out[x.key] = x.value; x.continue() } else res(out) }; c.onerror = () => rej(c.error) }) },
+  async del(k) { const db = await this.open(); return new Promise(res => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').delete(k); tx.oncomplete = res }) }
+};
+const pending = {}; // path -> ArrayBuffer of model files not yet on GitHub
+async function restorePending() { try { const all = await IDB.all(); for (const [k, v] of Object.entries(all)) { pending[k] = v; window.RADR_EDITOR_BLOBS[k] = URL.createObjectURL(new Blob([v])) } } catch (e) { console.warn(e) } }
+$('#fileModel').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; const a = actorById(st.actor); if (!f || !a) return;
+  if (f.size > 25 * 1024 * 1024) { toast('파일이 25MB보다 큽니다. 웹에서 빨리 열리도록 모델을 가볍게(폴리곤·텍스처 축소) 만든 뒤 올리세요.', true); return }
+  if (/\.gltf$/i.test(f.name)) { toast('텍스처가 따로 있는 .gltf 대신, 한 파일로 묶인 .glb로 내보내서 올려 주세요.', true); return }
+  const buf = await f.arrayBuffer(); const safe = f.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-'); const path = 'models/' + safe;
+  pending[path] = buf; window.RADR_EDITOR_BLOBS[path] = URL.createObjectURL(new Blob([buf])); IDB.put(path, buf).catch(() => { });
+  await listNodes(path);
+  mut(d => { const A = d.actors.find(x => x.id === a.id); A.model.base = 'gltf'; A.model.url = path }, true);
+  toast(`「${f.name}」을(를) 불러왔습니다. 「사이트에 반영」 때 함께 올라갑니다.`);
+});
+function listNodes(url) {
+  return new Promise(res => {
+    if (!window.THREE || !THREE.GLTFLoader) return res([]);
+    const src = window.RADR_EDITOR_BLOBS[url] || '../sim/' + url;
+    new THREE.GLTFLoader().load(src, g => { const names = []; g.scene.traverse(o => { if (o.name && o !== g.scene) names.push(o.name) }); st.nodes[url] = names; res(names) }, undefined, () => { st.nodes[url] = []; res([]) });
+  });
+}
+function gltfPanel(a, A) {
+  const m = a.model; const wrap = h('div', {});
+  const names = st.nodes[m.url];
+  if (m.url && !names) listNodes(m.url).then(() => renderInspector());
+  const nodeOpts = [['', '(부품 선택)'], ...(names || []).map(n => [n, n])];
+  wrap.append(
+    field('모델 파일', h('div', { class: 'row' }, h('span', { class: 'mono', style: 'font-size:12.5px' }, m.url || '(아직 없음)'), h('button', { class: 'fix', onclick: () => $('#fileModel').click() }, m.url ? '파일 바꾸기' : 'GLB 파일 선택')),
+      pending[m.url] ? '이 파일은 아직 사이트에 없습니다. 「사이트에 반영」을 누르면 함께 올라갑니다.' : 'docs/sim/models/ 폴더에 있는 파일입니다.'),
+    h('div', { class: 'grid2' }, field('방향 보정 (°)', num(() => m.rotY ?? 0, v => mut(d => A(d).model.rotY = v), { step: 90 }), '앞쪽이 +x(오른쪽)를 보게 맞추세요'), field('높이 보정 (m)', num(() => m.offsetY ?? 0, v => mut(d => A(d).model.offsetY = v), { step: 0.05 }))),
+    h('h3', {}, '움직이는 부품 → 관절'),
+    h('p', { class: 'sub' }, '파일 안 부품(노드)을 골라 관절 이름을 붙이면, 애니메이션 탭의 「관절 움직임」에서 키프레임으로 움직일 수 있습니다.'));
+  const js = m.joints || {};
+  Object.entries(js).forEach(([k, j]) => wrap.append(h('div', { class: 'note', style: 'padding:8px' },
+    h('div', { class: 'grid2' }, field('관절 이름 (영문)', txt(() => k, () => { }, { mono: true, change: v => { v = v.trim(); if (!/^[a-zA-Z]\w*$/.test(v) || js[v]) { toast('영문 이름을 쓰고, 다른 관절과 겹치지 않게 하세요', true); renderInspector(); return } mut(d => { const J = A(d).model.joints; J[v] = J[k]; delete J[k]; d.phases.forEach(p => p.actions.forEach(x => { if (x.actor === a.id && x.joint === k) x.joint = v })) }, true) } })),
+      field('표시 이름', txt(() => j.label, v => mut(d => A(d).model.joints[k].label = v)))),
+    h('div', { class: 'grid3' }, field('부품', sel(() => j.node, v => mut(d => A(d).model.joints[k].node = v), nodeOpts)), field('축', sel(() => j.axis || 'z', v => mut(d => A(d).model.joints[k].axis = v), [['x', 'x'], ['y', 'y'], ['z', 'z']])),
+      field('종류', sel(() => j.unit || 'deg', v => mut(d => A(d).model.joints[k].unit = v), [['deg', '회전 (°)'], ['m', '이동 (m)']]))),
+    h('div', { class: 'grid3' }, field('최소', num(() => j.min ?? -90, v => mut(d => A(d).model.joints[k].min = v))), field('최대', num(() => j.max ?? 90, v => mut(d => A(d).model.joints[k].max = v))), field('정지값', num(() => j.rest ?? 0, v => mut(d => A(d).model.joints[k].rest = v)))),
+    h('button', { class: 'sm danger', onclick: () => mut(d => delete A(d).model.joints[k], true) }, '이 관절 삭제'))));
+  wrap.append(h('button', { class: 'sm', onclick: () => { let n = 1; while (js['joint' + n]) n++; mut(d => { (A(d).model.joints = A(d).model.joints || {})['joint' + n] = { label: '관절 ' + n, node: '', axis: 'z', unit: 'deg', min: -90, max: 90, rest: 0 } }, true) } }, '+ 관절 추가'),
+    h('h3', {}, '바퀴'),
+    field('바퀴 부품 (Ctrl 누르고 여러 개 선택)', (() => { const s = h('select', { multiple: true, size: Math.min(6, Math.max(3, (names || []).length)) }, (names || []).map(n => h('option', { value: n, selected: (m.wheels || []).includes(n) }, n))); s.addEventListener('change', () => mut(d => A(d).model.wheels = [...s.selectedOptions].map(o => o.value))); return s })(), '주행 거리만큼 z축으로 굴러갑니다'),
+    field('바퀴 반지름 (m)', num(() => m.wheelR ?? 0.5, v => mut(d => A(d).model.wheelR = v), { step: 0.05 })));
+  return wrap;
+}
+
+// ================================================================ 애니메이션 (actions & site effects per phase)
+const ACT_ICON = { move: '➜', joint: '⟲', spin: '⚙', show: '◐', emit: '☁', vibrate: '≋', pose: '🧍' };
+function actionSummary(a) {
+  if (a.type === 'move') return `${(a.keys || []).length}개 지점${a.trip ? ' · 출동/복귀' : ''}`;
+  if (a.type === 'joint') { const ac = actorById(a.actor); const j = ac && C.jointsOf(ac)[a.joint]; return `${j ? j.label : a.joint}${a.repeat > 1 ? ` · ${a.repeat}회 반복` : ''}` }
+  if (a.type === 'spin') return `${a.joint} · ${a.rpm} rpm`;
+  if (a.type === 'show') return `${a.target}${a.blink ? ' · 깜박임' : ''}`;
+  if (a.type === 'emit') return `${a.at || 'body'}`;
+  if (a.type === 'pose') return C.POSES[a.pose] || a.pose;
+  if (a.type === 'vibrate') return `${a.freq || 90} Hz`;
+  return '';
+}
+function listAnim(L, F) {
+  const p = curPhase(); if (!p) return;
+  L.append(field('단계', sel(() => st.phase, v => { st.phase = +v; st.act = null; st.proc = null; st.key = null; seekPhaseU(st.phase, 0.02); renderAll() }, D().phases.map((x, i) => [i, `${pad2(i)} ${x.title}`]))));
+  L.append(h('div', { class: 'grp' }, h('span', {}, '현장 공사 효과')));
+  if (!p.process.length) L.append(h('div', { class: 'muted', style: 'font-size:12px;margin:0 6px 6px' }, '없음'));
+  p.process.forEach((pr, i) => L.append(h('div', { class: 'item act' + (st.proc === i ? ' on' : ''), onclick: () => { st.proc = i; st.act = null; st.key = null; seekPhaseU(st.phase, pr.keys?.[0]?.[0] ?? 0); renderAll() } },
+    h('span', { class: 'n' }, '▦'), h('span', { class: 't' }, C.EFFECTS[pr.effect] || pr.effect))));
+  const byActor = new Map(); p.actions.forEach((a, i) => { if (!byActor.has(a.actor)) byActor.set(a.actor, []); byActor.get(a.actor).push([a, i]) });
+  [...byActor.keys()].sort((x, y) => KIND_ORDER.indexOf(actorById(x)?.kind) - KIND_ORDER.indexOf(actorById(y)?.kind)).forEach(id => {
+    const ac = actorById(id);
+    L.append(h('div', { class: 'grp' }, h('span', {}, (ac ? ac.name : id + ' (없는 대상)')), h('span', { class: 'badge' }, ac ? C.KINDS[ac.kind] : '!')));
+    byActor.get(id).forEach(([a, i]) => L.append(h('div', { class: 'item act' + (st.act === i ? ' on' : ''), onclick: () => { st.act = i; st.proc = null; st.key = null; st.actor = a.actor; const u = a.type === 'move' ? (a.keys?.[0]?.u ?? 0) : (a.from ?? 0); seekPhaseU(st.phase, u + 0.001); renderAll() } },
+      h('span', { class: 'n' }, ACT_ICON[a.type] || '•'), h('span', { class: 't' }, C.ACTIONS[a.type] || a.type), h('span', { class: 'm' }, actionSummary(a)))));
+  });
+  if (!p.actions.length) L.append(h('div', { class: 'empty' }, '이 단계에는 아직 움직임이 없습니다.\n아래 「+ 액션 추가」로 시작하세요.'));
+  F.append(h('button', { class: 'pri', onclick: () => { st.act = 'new'; st.proc = null; renderInspector() } }, '+ 액션 추가'), h('button', { onclick: addProcess }, '+ 공사 효과'),
+    h('button', { onclick: dupAction, disabled: st.act === null || st.act === 'new' }, '복제'), h('button', { class: 'danger', onclick: delSelected, disabled: st.act === null && st.proc === null }, '삭제'));
+}
+function addProcess() {
+  const used = new Set(curPhase().process.map(x => x.effect)); const eff = Object.keys(C.EFFECTS).find(e => !used.has(e)) || 'exc';
+  mut(d => d.phases[st.phase].process.push({ effect: eff, keys: [[0.1, 0], [0.9, 1]] }), true); st.proc = curPhase().process.length - 1; st.act = null; renderAll();
+}
+function dupAction() { const p = curPhase(); const a = p.actions[st.act]; if (!a) return; mut(d => d.phases[st.phase].actions.splice(st.act + 1, 0, clone(a)), true); st.act++; renderAll() }
+function delSelected() {
+  if (st.act !== null && st.act !== 'new') { mut(d => d.phases[st.phase].actions.splice(st.act, 1), true); st.act = null }
+  else if (st.proc !== null) { mut(d => d.phases[st.phase].process.splice(st.proc, 1), true); st.proc = null }
+  st.key = null; renderAll();
+}
+function defaultAction(type, actor) {
+  const s = simState(); const u = s && s.phase === st.phase ? r3(s.u) : 0.1;
+  const from = Math.min(u, 0.8), to = Math.min(1, from + 0.3);
+  if (type === 'move') {
+    const ac = actorById(actor); const k = (uu, x, z) => ({ u: uu, x, z });
+    return { actor, type, ...(ac.kind === 'equipment' ? { trip: [0, 1] } : {}), keys: ac.kind === 'equipment' ? [k(0.15, '-S-8', 0), k(0.85, '-S-8', 0)] : [k(0.1, '-S-6', 4), k(0.9, '-S-6', 4)] };
+  }
+  if (type === 'joint') { const ac = actorById(actor); const js = C.jointsOf(ac); const j = Object.keys(js).find(k => !C.COMMON_JOINTS[k]) || 'pitch'; const def = js[j]; return { actor, type, joint: j, from, to, keys: [[0, def.rest], [0.5, def.rest], [1, def.rest]] } }
+  if (type === 'spin') return { actor, type, joint: C.spinsOf(actorById(actor))[0], from, to, rpm: 120 };
+  if (type === 'show') return { actor, type, target: C.showsOf(actorById(actor))[0], from, to };
+  if (type === 'emit') return { actor, type, at: 'body', from, to, rate: 12, color: '#a39783', size: [0.6, 3], life: 2, spread: 1.5 };
+  if (type === 'vibrate') return { actor, type, from, to, amp: 0.012, freq: 90 };
+  if (type === 'pose') return { actor, type, pose: 'wave', from, to };
+}
+function canDo(ac, type) {
+  if (!ac) return false;
+  if (type === 'joint') return Object.keys(C.jointsOf(ac)).length > 0;
+  if (type === 'spin') return C.spinsOf(ac).length > 0;
+  if (type === 'show') return C.showsOf(ac).length > 0;
+  if (type === 'pose') return ac.kind === 'person';
+  return true;
+}
+function inspNewAction(I) {
+  let actor = st.actor && actorById(st.actor) ? st.actor : D().actors[0]?.id;
+  const typeBox = h('div', { class: 'btns' });
+  const draw = () => {
+    typeBox.innerHTML = ''; const ac = actorById(actor);
+    Object.entries(C.ACTIONS).forEach(([k, v]) => typeBox.append(h('button', { disabled: !canDo(ac, k), title: canDo(ac, k) ? '' : '이 대상에는 쓸 수 없는 액션입니다', onclick: () => {
+      const a = defaultAction(k, actor); mut(d => d.phases[st.phase].actions.push(a), true); st.act = curPhase().actions.length - 1; st.actor = actor; st.key = null; renderAll();
+    } }, `${ACT_ICON[k]} ${v}`)));
+  };
+  I.append(h('h2', {}, '액션 추가'), h('p', { class: 'sub' }, `단계 ${pad2(st.phase)} 「${curPhase().title}」에 움직임을 넣습니다.`),
+    field('누가', sel(() => actor, v => { actor = v; draw() }, D().actors.map(a => [a.id, `${a.name} (${C.KINDS[a.kind]})`]))),
+    field('무엇을', typeBox),
+    h('div', { class: 'note' }, h('b', {}, '액션 종류 · '), '이동 경로: 지도 위 지점을 시간 순서로 지나감 / 관절 움직임: 붐·버킷·적재함 같은 부품 각도를 키프레임으로 / 회전: 블레이드·드럼·브러시 / 보이기: 경광등·도료 분사·콘크리트 줄기 / 먼지·분진 / 진동 / 자세: 사람의 수신호·도구 들기 등'),
+    h('button', { onclick: () => { st.act = null; renderInspector() } }, '취소'));
+  draw();
+}
+function inspAnim(I) {
+  const p = curPhase(); if (!p) return;
+  if (st.act === 'new') return inspNewAction(I);
+  if (st.proc !== null && p.process[st.proc]) return inspProcess(I);
+  const a = st.act !== null ? p.actions[st.act] : null;
+  if (!a) {
+    I.append(h('h2', {}, `애니메이션 · ${pad2(st.phase)} ${p.title}`), h('p', { class: 'sub' }, '왼쪽에서 액션을 고르거나 새로 추가하세요.'),
+      h('div', { class: 'note' }, h('b', {}, '시점(u) 읽는 법 · '), '모든 시점은 「단계 안에서의 위치」로 0은 단계 시작, 1은 단계 끝입니다. 단계 길이를 바꿔도 움직임이 비율대로 따라갑니다.'),
+      h('div', { class: 'note' }, h('b', {}, '위치 수식 · '), '좌표에는 숫자(m) 대신 S(절단 사각형 반폭), R(크레이터 반지름), upR(융기부 반지름), D(깊이), LANE(대기 차로 z) 같은 변수를 쓸 수 있습니다. 예: ', h('code', {}, '-S-11'), ' = 절단선 왼쪽 11 m 바깥. 크레이터 크기를 바꿔도 위치가 맞춰집니다.'),
+      h('div', { class: 'note' }, h('b', {}, '미세 조정 · '), '아래 타임라인의 ◆ 표시를 좌우로 끌면 키 시점이, 그래프의 점을 끌면 값이 바뀌고 미리보기에 바로 반영됩니다. 숫자 칸에서 ↑↓ 키로도 조절됩니다.'));
+    return;
+  }
+  const ac = actorById(a.actor);
+  const Aa = d => d.phases[st.phase].actions[st.act];
+  I.append(h('h2', {}, `${ACT_ICON[a.type]} ${C.ACTIONS[a.type]}`), h('p', { class: 'sub' }, `${ac ? ac.name : a.actor} · 단계 ${pad2(st.phase)} ${p.title}`),
+    field('대상', sel(() => a.actor, v => { if (!canDo(actorById(v), a.type)) { toast('그 대상에는 이 액션을 쓸 수 없습니다', true); renderInspector(); return } mut(d => Aa(d).actor = v, true) }, D().actors.map(x => [x.id, x.name]))));
+  ({ move: edMove, joint: edJoint, spin: edSpin, show: edShow, emit: edEmit, vibrate: edVibrate, pose: edPose })[a.type](I, a, Aa, ac);
+}
+function fmtPos(v, axis) { // convert a picked metre value into the chosen notation
+  const S = vars().S;
+  if (st.posMode === 'abs') return r3(v);
+  if (st.posMode === 'scale') return `${(v / S).toFixed(3)}*S`;
+  const sgn = v < 0 ? -1 : 1; if (Math.abs(v) < S * 0.5) return r3(v);
+  const off = r3(Math.abs(v) - S); return `${sgn < 0 ? '-S' : 'S'}${sgn < 0 ? (off >= 0 ? '-' + off : '+' + (-off)) : (off >= 0 ? '+' + off : '-' + (-off))}`;
+}
+function edMove(I, a, Aa, ac) {
+  const isEq = ac && ac.kind === 'equipment';
+  if (isEq) I.append(chk(() => !!a.trip, v => mut(d => { if (v) Aa(d).trip = [0, 1]; else delete Aa(d).trip }, true), '대기 지역에서 출동하고, 끝나면 대기 지역으로 후진해 복귀'),
+    a.trip ? winFields(() => a.trip.slice(), w => mut(d => Aa(d).trip = w), ['출동 시점', '복귀 완료 시점']) : null);
+  else I.append(h('div', { class: 'note' }, '사람·소품·항공기는 첫 지점부터 마지막 지점까지의 구간에만 화면에 나타납니다.'));
+  I.append(field('고정 방향 (°, 선택)', num(() => a.facing, v => mut(d => { if (v === undefined) delete Aa(d).facing; else Aa(d).facing = v }), { allowEmpty: true, ph: '비우면 진행 방향을 바라봄' }), '옆걸음·평탄 작업처럼 진행 방향과 다른 쪽을 보게 할 때. 0° = +x(오른쪽), 90° = 화면 안쪽(-z)'));
+  I.append(h('h3', {}, '지나갈 지점 (키프레임)'));
+  const keys = a.keys || [];
+  const tb = h('table', { class: 'keys' }, h('tr', {}, h('th', {}, '#'), h('th', {}, '시점 u'), h('th', {}, 'x'), h('th', {}, 'z'), h('th', {}, '움직임'), h('th', {})));
+  keys.forEach((k, n) => {
+    const K = d => Aa(d).keys[n];
+    tb.append(h('tr', { class: st.key === n ? 'on' : '' },
+      h('td', {}, h('button', { class: 'sm ghost', title: '이 지점을 선택하고 그 시점으로 미리보기 이동', onclick: () => { st.key = n; seekPhaseU(st.phase, k.u); renderInspector(); renderTimeline() } }, String(n + 1))),
+      h('td', { style: 'width:66px' }, num(() => k.u, v => mut(d => K(d).u = v), { min: 0, max: 1, step: 0.01, after: () => { mut(d => Aa(d).keys.sort((x, y) => x.u - y.u), true) } })),
+      h('td', {}, exprIn(() => k.x, v => mut(d => K(d).x = v))), h('td', {}, exprIn(() => k.z, v => mut(d => K(d).z = v))),
+      h('td', { style: 'width:92px' }, sel(() => k.ease || 'smooth', v => mut(d => { if (v === 'smooth') delete K(d).ease; else K(d).ease = v }), opts(C.EASES))),
+      h('td', { style: 'width:28px' }, h('button', { class: 'sm ghost', title: '지점 삭제', onclick: () => { mut(d => Aa(d).keys.splice(n, 1), true); st.key = null } }, '✕'))));
+  });
+  const sk = st.key !== null ? keys[st.key] : null;
+  const KS = d => Aa(d).keys[st.key];
+  const keyMore = sk ? h('div', { class: 'note', style: 'padding:8px 10px' }, h('b', {}, `지점 ${st.key + 1} 세부 설정`),
+    h('div', { class: 'grid3', style: 'margin-top:6px' },
+      field('높이 (m)', exprIn(() => sk.y, v => mut(d => { if (v === undefined) delete KS(d).y; else KS(d).y = v }), { allowEmpty: true, ph: '0' })),
+      field('멈췄을 때 방향 (°)', num(() => sk.a, v => mut(d => { if (v === undefined) delete KS(d).a; else KS(d).a = v }), { allowEmpty: true, step: 15, ph: '그대로' })),
+      field('후진으로 도착', h('label', { class: 'chk', style: 'margin-top:6px' }, h('input', { type: 'checkbox', checked: !!sk.rev, onchange: e => mut(d => { if (e.target.checked) KS(d).rev = true; else delete KS(d).rev }) }), '후진'))),
+    h('div', { class: 'hint' }, '방향은 이 지점에서 제자리 회전할 때 씁니다 (0° = +x 오른쪽, 90° = -z 화면 안쪽). 높이는 항공기 이륙처럼 떠오를 때.')) :
+    h('div', { class: 'hint', style: 'font-size:12px;color:var(--muted)' }, '# 번호를 누르면 그 지점의 높이·방향·후진을 정할 수 있습니다.');
+  const addAt = (pos) => {
+    const s = simState(); let u = s && s.phase === st.phase ? r3(s.u) : (keys.length ? Math.min(1, keys[keys.length - 1].u + 0.05) : 0.1);
+    const prev = [...keys].reverse().find(k => k.u <= u) || keys[0];
+    const nk = Object.assign({ u }, prev ? { x: prev.x, z: prev.z } : { x: 0, z: 0 }, pos ? { x: fmtPos(pos.x), z: fmtPos(pos.z) } : {});
+    mut(d => { const ks = Aa(d).keys = Aa(d).keys || []; ks.push(nk); ks.sort((x, y) => x.u - y.u) }, true);
+    st.key = curPhase().actions[st.act].keys.indexOf(curPhase().actions[st.act].keys.find(k => k.u === u)); renderAll();
+  };
+  I.append(tb, keyMore,
+    h('div', { class: 'btns' },
+      h('button', { class: 'pri sm', onclick: () => pick().then(p => addAt(p)).catch(() => { }) }, '🎯 미리보기에서 찍어 지점 추가'),
+      h('button', { class: 'sm', onclick: () => addAt(null) }, '+ 현재 시점에 지점 추가'),
+      h('button', { class: 'sm', disabled: st.key === null, onclick: () => pick().then(p => mut(d => { const K = Aa(d).keys[st.key]; K.x = fmtPos(p.x); K.z = fmtPos(p.z) }, true)).catch(() => { }) }, '선택 지점 위치 다시 찍기')),
+    field('찍은 위치를 적는 방식', sel(() => st.posMode, v => { st.posMode = v; store.set('radr.editor.posMode', v) }, [['edge', '크레이터 가장자리 기준 (예: -S-4.5) · 추천'], ['scale', '크레이터 크기에 비례 (예: 0.8*S)'], ['abs', '고정 좌표 (m)']]), '크레이터 크기(소·중·대)가 바뀌어도 자연스럽게 따라가게 하려면 가장자리 기준을 쓰세요.'),
+    h('div', { class: 'note' }, '「움직임」은 앞 지점에서 이 지점까지 가는 방식입니다: 부드럽게(출발·도착 감속) · 일정하게(절단·도색처럼 일정 속도) · 즉시 전환(순간이동) · 점점 빠르게 · 점점 느리게.'));
+}
+function curveEditor(keys, o) {
+  // keys: [[x,y],...]; o: {min,max,ease,unit,onKey(n), onChange(keys,n,final), sel}
+  const W = 400, H = 180, PL = 34, PR = 8, PT = 10, PB = 20;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'curve'); svg.setAttribute('preserveAspectRatio', 'none');
+  let lo = o.min, hi = o.max; keys.forEach(k => { lo = Math.min(lo, k[1]); hi = Math.max(hi, k[1]) }); if (hi - lo < 1e-6) { hi = lo + 1 }
+  const X = x => PL + x * (W - PL - PR), Y = y => PT + (1 - (y - lo) / (hi - lo)) * (H - PT - PB);
+  const iX = px => (px - PL) / (W - PL - PR), iY = py => lo + (1 - (py - PT) / (H - PT - PB)) * (hi - lo);
+  const ns = (t, a) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in a) e.setAttribute(k, a[k]); svg.append(e); return e };
+  const draw = () => {
+    svg.innerHTML = '';
+    for (let i = 0; i <= 4; i++) { const y = PT + i * (H - PT - PB) / 4; ns('line', { x1: PL, x2: W - PR, y1: y, y2: y, stroke: '#24313a', 'stroke-width': 1 }); const t = ns('text', { x: PL - 4, y: y + 3, fill: '#6f818c', 'font-size': 9, 'text-anchor': 'end' }); t.textContent = (+(hi - i * (hi - lo) / 4).toFixed(2)) }
+    for (let i = 0; i <= 4; i++) { const x = PL + i * (W - PL - PR) / 4; ns('line', { x1: x, x2: x, y1: PT, y2: H - PB, stroke: '#1d2830', 'stroke-width': 1 }); const t = ns('text', { x, y: H - 6, fill: '#6f818c', 'font-size': 9, 'text-anchor': 'middle' }); t.textContent = (i / 4).toFixed(2) }
+    if (o.rest !== undefined && o.rest >= lo && o.rest <= hi) ns('line', { x1: PL, x2: W - PR, y1: Y(o.rest), y2: Y(o.rest), stroke: '#5cc8e0', 'stroke-dasharray': '3 3', 'stroke-width': 1, opacity: .5 });
+    let d = ''; for (let i = 0; i <= 160; i++) { const x = i / 160; d += (i ? 'L' : 'M') + X(x).toFixed(1) + ' ' + Y(sample(keys, x, o.ease)).toFixed(1) }
+    ns('path', { d, fill: 'none', stroke: '#f0b429', 'stroke-width': 2 });
+    keys.forEach((k, n) => { const c = ns('circle', { cx: X(k[0]), cy: Y(k[1]), r: n === o.sel ? 6.5 : 5, fill: n === o.sel ? '#f0b429' : '#0f161b', stroke: '#f0b429', 'stroke-width': 2, style: 'cursor:grab' }); c.dataset.n = n });
+  };
+  const toLocal = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H] };
+  let dragN = -1;
+  svg.addEventListener('pointerdown', e => {
+    const [px, py] = toLocal(e); const n = e.target.dataset && e.target.dataset.n !== undefined ? +e.target.dataset.n : -1;
+    if (n >= 0) { dragN = n; o.sel = n; o.onKey(n); svg.setPointerCapture(e.pointerId); draw(); return }
+    // click on empty space: add a key there
+    const x = Math.max(0, Math.min(1, iX(px))); const y = Math.max(o.min, Math.min(o.max, iY(py)));
+    keys.push([r3(x), r3(y)]); keys.sort((a, b) => a[0] - b[0]); const ni = keys.findIndex(k => k[0] === r3(x) && k[1] === r3(y)); o.sel = ni; o.onChange(keys, ni, true); draw();
+  });
+  svg.addEventListener('pointermove', e => {
+    if (dragN < 0) return; const [px, py] = toLocal(e);
+    let x = Math.max(0, Math.min(1, iX(px))); const lo2 = dragN ? keys[dragN - 1][0] : 0, hi2 = dragN < keys.length - 1 ? keys[dragN + 1][0] : 1; x = Math.max(lo2, Math.min(hi2, x));
+    let y = Math.max(o.min, Math.min(o.max, iY(py))); if (e.shiftKey) x = keys[dragN][0];
+    keys[dragN] = [r3(x), o.unit === 'deg' ? Math.round(y * 10) / 10 : r3(y)]; o.onChange(keys, dragN, false); draw();
+  });
+  svg.addEventListener('pointerup', () => { if (dragN >= 0) { o.onChange(keys, dragN, true); dragN = -1 } });
+  svg.addEventListener('dblclick', e => { const n = e.target.dataset && e.target.dataset.n !== undefined ? +e.target.dataset.n : -1; if (n >= 0 && keys.length > 1) { keys.splice(n, 1); o.sel = null; o.onChange(keys, null, true); draw() } });
+  draw(); svg.redraw = draw; return svg;
+}
+function easeF(e, u) { return e === 'linear' ? u : e === 'step' ? (u >= 1 ? 1 : 0) : e === 'in' ? u * u : e === 'out' ? 1 - (1 - u) * (1 - u) : u * u * (3 - 2 * u) }
+function sample(keys, c, ease) { if (!keys.length) return 0; if (c <= keys[0][0]) return keys[0][1]; for (let i = 0; i < keys.length - 1; i++) { const a = keys[i], b = keys[i + 1]; if (c <= b[0]) return a[1] + (b[1] - a[1]) * easeF(b[2] || ease, (c - a[0]) / ((b[0] - a[0]) || 1)) } return keys[keys.length - 1][1] }
+function edJoint(I, a, Aa, ac) {
+  const js = C.jointsOf(ac); const def = js[a.joint] || { label: a.joint, unit: 'deg', min: -180, max: 180, rest: 0 };
+  const unit = { deg: '°', m: 'm', '0-1': '' }[def.unit] || '';
+  I.append(field('움직일 관절', sel(() => a.joint, v => mut(d => { const nd = js[v]; Aa(d).joint = v; Aa(d).keys = Aa(d).keys.map(k => [k[0], Math.max(nd.min, Math.min(nd.max, k[1]))]) }, true), Object.entries(js).map(([k, v]) => [k, `${v.label} (${k})`]))),
+    winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] }, false)),
+    h('div', { class: 'grid2' }, field('반복 횟수', num(() => a.repeat || 1, v => mut(d => { if (v > 1) Aa(d).repeat = Math.round(v); else delete Aa(d).repeat }), { min: 1, step: 1, after: () => renderTimeline() }), '굴착처럼 같은 동작을 여러 번 할 때'),
+      field('기본 움직임', sel(() => a.ease || 'smooth', v => mut(d => { if (v === 'smooth') delete Aa(d).ease; else Aa(d).ease = v }, true), opts(C.EASES)))));
+  if (def.unit === '0-1' && a.joint === 'load') I.append(field('적재물 색', colorIn(() => a.color || '#b8a690', v => mut(d => Aa(d).color = v))));
+  I.append(h('h3', {}, `동작 곡선 · ${def.label} (${def.min}~${def.max}${unit})`),
+    h('p', { class: 'sub' }, '가로: 구간 안 위치(반복할 때는 한 번의 동작) · 세로: 값. 점을 끌어 조정, 빈 곳 클릭으로 키 추가, 점 더블클릭으로 삭제, Shift+끌기는 값만 변경. 점선은 정지 자세입니다.'));
+  const timeOf = c => (a.from ?? 0) + ((a.to ?? 1) - (a.from ?? 0)) * c / (a.repeat || 1);
+  const ks = a.keys.map(k => k.slice());
+  let table;
+  const curve = curveEditor(ks, { min: def.min, max: def.max, ease: a.ease || 'smooth', unit: def.unit, rest: def.rest, sel: st.key,
+    onKey: n => { st.key = n; seekPhaseU(st.phase, timeOf(ks[n][0])); fillTable() },
+    onChange: (keys, n, final) => { st.key = n; mut(d => Aa(d).keys = keys.map(k => k.slice()), false); if (n !== null && n !== undefined) seekPhaseU(st.phase, timeOf(keys[n][0])); fillTable() } });
+  I.append(curve);
+  table = h('table', { class: 'keys', style: 'margin-top:8px' });
+  function fillTable() {
+    table.innerHTML = ''; table.append(h('tr', {}, h('th', {}, '#'), h('th', {}, '위치'), h('th', {}, `값 ${unit}`), h('th', {})));
+    ks.forEach((k, n) => table.append(h('tr', { class: st.key === n ? 'on' : '' },
+      h('td', {}, h('button', { class: 'sm ghost', onclick: () => { st.key = n; seekPhaseU(st.phase, timeOf(k[0])); curve.redraw(); fillTable() } }, String(n + 1))),
+      h('td', { style: 'width:70px' }, num(() => k[0], v => { k[0] = Math.max(0, Math.min(1, v)); mut(d => Aa(d).keys = ks.map(x => x.slice())); curve.redraw() }, { min: 0, max: 1, step: 0.01, after: () => { ks.sort((x, y) => x[0] - y[0]); mut(d => Aa(d).keys = ks.map(x => x.slice()), true) } })),
+      h('td', {}, slider(() => k[1], v => { k[1] = v; mut(d => Aa(d).keys = ks.map(x => x.slice())); seekPhaseU(st.phase, timeOf(k[0])); curve.redraw() }, { min: def.min, max: def.max, step: def.unit === 'deg' ? 0.5 : 0.01 })),
+      h('td', {}, h('button', { class: 'sm ghost', disabled: ks.length < 2, onclick: () => { ks.splice(n, 1); mut(d => Aa(d).keys = ks.map(x => x.slice()), true) } }, '✕')))));
+  }
+  fillTable(); I.append(table);
+  I.append(h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: () => {
+    const s = simState(); if (!s || s.phase !== st.phase) { toast('미리보기 시점을 이 단계 안으로 옮기세요'); return }
+    const f = a.from ?? 0, t = a.to ?? 1; if (s.u < f || s.u >= t) { toast('미리보기 시점이 이 액션 구간 밖입니다'); return }
+    let c = (s.u - f) / (t - f) * (a.repeat || 1); c = r3(c - Math.floor(c)); const v = r3(sample(ks, c, a.ease || 'smooth'));
+    ks.push([c, v]); ks.sort((x, y) => x[0] - y[0]); st.key = ks.findIndex(k => k[0] === c); mut(d => Aa(d).keys = ks.map(x => x.slice()), true);
+  } }, '+ 현재 미리보기 시점에 키 추가'), h('button', { class: 'sm', onclick: () => { ks.forEach(k => k[1] = def.rest); mut(d => Aa(d).keys = ks.map(x => x.slice()), true) } }, '모든 값을 정지 자세로')));
+}
+function edSpin(I, a, Aa, ac) {
+  I.append(field('회전 부품', sel(() => a.joint, v => mut(d => Aa(d).joint = v), C.spinsOf(ac).map(s => [s, s]))),
+    winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] })),
+    field('회전 속도 (rpm, 음수는 반대 방향)', slider(() => a.rpm ?? 0, v => mut(d => Aa(d).rpm = v), { min: -600, max: 600, step: 1 })),
+    chk(() => a.followDir, v => mut(d => { if (v) Aa(d).followDir = true; else delete Aa(d).followDir }), '후진할 때 반대로 회전'));
+  workField(I, a, Aa, 1);
+}
+function edShow(I, a, Aa, ac) {
+  I.append(field('보일 부품', sel(() => a.target, v => mut(d => Aa(d).target = v), C.showsOf(ac).map(s => [s, { stream: '콘크리트 줄기', beacon: '경광등', spray: '도료 분사', gear: '착륙 바퀴', lamp: '조명' }[s] || s]))),
+    winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] })),
+    field('깜박임 간격 (초, 0 = 계속 켜짐)', slider(() => a.blink || 0, v => mut(d => { if (v > 0) Aa(d).blink = v; else delete Aa(d).blink }), { min: 0, max: 2, step: 0.05 })));
+  workField(I, a, Aa, 0.3);
+}
+function edEmit(I, a, Aa, ac) {
+  const at = (C.MODELS[ac.model.base] || {}).attach || ['body'];
+  I.append(field('나오는 위치', sel(() => a.at || 'body', v => mut(d => Aa(d).at = v), at.map(x => [x, { body: '차체', bucket: '버킷', blade: '블레이드', brush: '브러시', bed: '적재함', chute: '슈트', rear: '뒷바퀴 (주행 먼지)' }[x] || x]))),
+    winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] })),
+    h('div', { class: 'grid2' }, field('양 (초당)', slider(() => a.rate ?? 10, v => mut(d => Aa(d).rate = v), { min: 1, max: 60, step: 1 })), field('색', colorIn(() => a.color, v => mut(d => Aa(d).color = v)))),
+    h('div', { class: 'grid2' }, field('처음 크기', slider(() => a.size?.[0] ?? 0.6, v => mut(d => { Aa(d).size = [v, (Aa(d).size || [0.6, 3])[1]] }), { min: 0.1, max: 5, step: 0.1 })), field('나중 크기', slider(() => a.size?.[1] ?? 3, v => mut(d => { Aa(d).size = [(Aa(d).size || [0.6, 3])[0], v] }), { min: 0.2, max: 10, step: 0.1 }))),
+    h('div', { class: 'grid2' }, field('지속 (초)', slider(() => a.life ?? 2, v => mut(d => Aa(d).life = v), { min: 0.3, max: 8, step: 0.1 })), field('위로 오르는 속도', slider(() => a.rise ?? 0.4, v => mut(d => Aa(d).rise = v), { min: -2, max: 3, step: 0.1 }))),
+    h('div', { class: 'grid2' }, field('퍼짐', slider(() => a.spread ?? 1, v => mut(d => Aa(d).spread = v), { min: 0, max: 5, step: 0.1 })), field('진하기', slider(() => a.alpha ?? 0.3, v => mut(d => Aa(d).alpha = v), { min: 0.05, max: 1, step: 0.01 }))),
+    field('언제', sel(() => a.onlyMoving || '', v => mut(d => { if (v) Aa(d).onlyMoving = v; else delete Aa(d).onlyMoving }), [['', '구간 내내'], ['any', '움직이는 동안만'], ['forward', '전진하는 동안만']])),
+    h('details', {}, h('summary', {}, '위치 미세 조정'), h('div', { class: 'grid3', style: 'margin-top:8px' },
+      ['x', 'y', 'z'].map((ax, i) => field(`오프셋 ${ax} (m)`, num(() => a.offset?.[i] ?? 0, v => mut(d => { const o = Aa(d).offset || [0, 0, 0]; o[i] = v; Aa(d).offset = o }), { step: 0.1 })))),
+      field('높이 고정 (m, 선택)', num(() => a.y, v => mut(d => { if (v === undefined) delete Aa(d).y; else Aa(d).y = v }), { allowEmpty: true, step: 0.05 }))));
+  workField(I, a, Aa, 0);
+}
+function edVibrate(I, a, Aa) {
+  I.append(winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] })),
+    h('div', { class: 'grid2' }, field('진폭 (m)', slider(() => a.amp ?? 0.012, v => mut(d => Aa(d).amp = v), { min: 0, max: 0.1, step: 0.001 })), field('빠르기', slider(() => a.freq ?? 90, v => mut(d => Aa(d).freq = v), { min: 5, max: 200, step: 1 }))));
+  workField(I, a, Aa, 1);
+}
+function edPose(I, a, Aa) {
+  I.append(field('자세', sel(() => a.pose, v => mut(d => Aa(d).pose = v), opts(C.POSES))), winFields(() => [a.from ?? 0, a.to ?? 1], w => mut(d => { Aa(d).from = w[0]; Aa(d).to = w[1] })),
+    h('div', { class: 'note' }, '자세 액션이 없는 구간에는 움직이면 걷고, 멈추면 서 있습니다.'));
+}
+function workField(I, a, Aa, def) {
+  I.append(h('details', {}, h('summary', {}, '소리 강도'), field('작업 중 엔진음 높이기 (0~1)', slider(() => a.work ?? def, v => mut(d => Aa(d).work = v), { min: 0, max: 1, step: 0.05 }))));
+}
+function inspProcess(I) {
+  const p = curPhase(); const pr = p.process[st.proc]; const Pp = d => d.phases[st.phase].process[st.proc];
+  I.append(h('h2', {}, `▦ 공사 효과 · ${C.EFFECTS[pr.effect] || pr.effect}`), h('p', { class: 'sub' }, '크레이터와 활주로 표면이 단계에 따라 어떻게 바뀌는지 정합니다. 값 0 = 시작 전, 1 = 완료.'),
+    field('효과', sel(() => pr.effect, v => mut(d => Pp(d).effect = v, true), opts(C.EFFECTS))),
+    field('진행 방식', sel(() => pr.ease || 'linear', v => mut(d => { if (v === 'linear') delete Pp(d).ease; else Pp(d).ease = v }, true), opts(C.EASES))));
+  const ks = pr.keys.map(k => k.slice());
+  const curve = curveEditor(ks, { min: 0, max: 1, ease: pr.ease || 'linear', unit: '0-1', sel: st.key,
+    onKey: n => { st.key = n; seekPhaseU(st.phase, ks[n][0]) },
+    onChange: (keys, n, final) => { st.key = n; mut(d => Pp(d).keys = keys.map(k => k.slice()), final); if (n !== null && n !== undefined) seekPhaseU(st.phase, keys[n][0]) } });
+  I.append(h('h3', {}, '진행 곡선 (가로: 단계 안 시점 · 세로: 진행도)'), curve,
+    h('div', { class: 'note' }, '같은 효과를 여러 단계에 나눠 넣으면 이어서 진행됩니다. 예: 되메우기를 두 단계에 걸쳐 0→0.5, 0.5→1로.'));
+}
+
+// ================================================================ 퀴즈
+const QCATS = { general: ['절차', '장비', '수치', '용어'], english: ['영어'] };
+function quizList() { return (D().quiz = D().quiz || {}, D().quiz[st.quizSet] = D().quiz[st.quizSet] || []) }
+function listQuiz(L, F) {
+  const q = D().quiz || {};
+  L.append(h('div', { class: 'seg-ctl', style: 'width:100%;margin-bottom:8px' },
+    h('button', { class: st.quizSet === 'general' ? 'on' : '', style: 'flex:1', onclick: () => { st.quizSet = 'general'; st.quiz = 0; st.quizCat = ''; renderAll() } }, `종합 평가 ${(q.general || []).length}`),
+    h('button', { class: st.quizSet === 'english' ? 'on' : '', style: 'flex:1', onclick: () => { st.quizSet = 'english'; st.quiz = 0; st.quizCat = ''; renderAll() } }, `영어 퀴즈 ${(q.english || []).length}`)));
+  const list = quizList();
+  if (st.quizSet === 'general') {
+    const cnt = c => list.filter(x => x.c === c).length; const need = { '절차': 4, '장비': 3, '수치': 2, '용어': 1 };
+    L.append(h('div', { class: 'btns', style: 'margin-top:0' }, h('button', { class: 'sm' + (st.quizCat === '' ? ' pri' : ''), onclick: () => { st.quizCat = ''; renderList() } }, '전체'),
+      QCATS.general.map(c => h('button', { class: 'sm' + (st.quizCat === c ? ' pri' : ''), title: `종합 평가에서 ${need[c]}문항씩 뽑힘`, onclick: () => { st.quizCat = c; renderList() } }, `${c} ${cnt(c)}`, cnt(c) < need[c] ? ' ⚠' : ''))));
+  }
+  const search = h('input', { placeholder: '문항 검색', value: st.quizQ, oninput: e => { st.quizQ = e.target.value; draw() } });
+  L.append(search); const box = h('div', { style: 'margin-top:6px' }); L.append(box);
+  function draw() {
+    box.innerHTML = '';
+    list.forEach((x, i) => {
+      if (st.quizCat && x.c !== st.quizCat) return; if (st.quizQ && !(x.q + ' ' + (x.o || []).join(' ')).includes(st.quizQ)) return;
+      box.append(h('div', { class: 'item' + (i === st.quiz ? ' on' : ''), onclick: () => { st.quiz = i; renderAll() } }, h('span', { class: 'n' }, pad2(i + 1)), h('span', { class: 't' }, x.q || '(질문 없음)'), h('span', { class: 'badge' }, x.c || '?')));
+    });
+    if (!box.children.length) box.append(h('div', { class: 'empty' }, '문항이 없습니다'));
+  }
+  draw();
+  F.append(h('button', { onclick: () => { const c = st.quizSet === 'english' ? '영어' : (st.quizCat || '절차'); mut(d => { quizList().push({ c, q: '', o: ['', '', '', ''], ex: '' }) }, true); st.quiz = quizList().length - 1; renderAll() } }, '+ 문항 추가'),
+    h('button', { onclick: () => { const x = quizList()[st.quiz]; if (!x) return; mut(d => quizList().splice(st.quiz + 1, 0, clone(x)), true); st.quiz++; renderAll() } }, '복제'),
+    h('button', { class: 'danger', onclick: () => { const x = quizList()[st.quiz]; if (!x || !confirm(`이 문항을 삭제할까요?\n「${x.q}」`)) return; mut(d => quizList().splice(st.quiz, 1), true); fixSel(); renderAll() } }, '삭제'));
+}
+function inspQuiz(I) {
+  const list = quizList(); const x = list[st.quiz];
+  if (!x) { I.append(h('h2', {}, '퀴즈'), h('p', { class: 'sub' }, '왼쪽에서 문항을 고르거나 추가하세요.')); return }
+  const Q = d => d.quiz[st.quizSet][st.quiz];
+  const phOpts = [['', '(없음)'], ...D().phases.map((p, i) => [p.id, `${pad2(i)} ${p.title}`])];
+  I.append(h('h2', {}, `${st.quizSet === 'english' ? '영어 퀴즈' : '종합 평가'} ${st.quiz + 1}번`), h('p', { class: 'sub' }, '보기 순서는 퀴즈를 낼 때마다 섞입니다. 정답 칸에 맞는 답을 쓰세요.'),
+    field('분류', st.quizSet === 'general' ? sel(() => x.c, v => mut(d => Q(d).c = v), QCATS.general.map(c => [c, c])) : txt(() => x.c, v => mut(d => Q(d).c = v))),
+    field('질문', txt(() => x.q, v => mut(d => Q(d).q = v), { multi: true, rows: 2 })),
+    field('✓ 정답', (() => { const el = txt(() => x.o?.[0], v => mut(d => Q(d).o[0] = v)); el.style.borderColor = 'var(--ok)'; return el })()));
+  (x.o || []).slice(1).forEach((o, i) => I.append(field(`오답 ${i + 1}`, h('div', { class: 'row' }, txt(() => o, v => mut(d => Q(d).o[i + 1] = v)),
+    h('button', { class: 'fix sm ghost', disabled: x.o.length <= 2, onclick: () => mut(d => Q(d).o.splice(i + 1, 1), true) }, '✕')))));
+  if ((x.o || []).length < 6) I.append(h('button', { class: 'sm', onclick: () => mut(d => Q(d).o.push(''), true) }, '+ 오답 추가'));
+  I.append(field('해설 (답을 고른 뒤 보여줌)', txt(() => x.ex, v => mut(d => Q(d).ex = v), { multi: true, rows: 3 })),
+    h('div', { class: 'grid2' },
+      field('관련 단계', sel(() => x.ph || '', v => mut(d => { Q(d).ph = v }), phOpts), '틀렸을 때 「단계 다시 보기」 버튼이 이 단계로 갑니다'),
+      field('문제와 함께 보여줄 장면', sel(() => x.sc || '', v => mut(d => { if (v) Q(d).sc = v; else delete Q(d).sc }), phOpts), '문제를 내는 동안 이 단계의 장면을 보여 줍니다')),
+    h('div', { class: 'note' }, '미리보기 시뮬레이터의 「평가」 탭에서 바로 풀어 볼 수 있습니다 (시뮬레이터 패널 켜기).'));
+}
+
+// ================================================================ 저장·배포
+function issues() { try { return C.validate(st.data) } catch (e) { return [{ level: 'error', where: '전체', msg: e.message }] } }
+function listDeploy(L) {
+  const is = issues(); const errs = is.filter(x => x.level === 'error'), warns = is.filter(x => x.level === 'warn');
+  L.append(h('div', { class: 'grp' }, h('span', {}, '검사 결과')));
+  if (!is.length) L.append(h('div', { class: 'note' }, '✓ 문제가 없습니다. 반영할 수 있습니다.'));
+  else L.append(h('div', { class: errs.length ? 'note bad' : 'note warn' }, errs.length ? `오류 ${errs.length}개 · 고친 뒤에 반영할 수 있습니다` : `확인 권장 ${warns.length}개 (반영은 가능)`),
+    h('ul', { class: 'issues' }, is.map(x => h('li', { class: x.level }, h('b', {}, x.where), h('br'), x.msg))));
+  L.append(h('div', { class: 'grp' }, h('span', {}, '백업')),
+    h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: exportJson }, '파일로 내보내기'), h('button', { class: 'sm', onclick: () => $('#fileImport').click() }, '파일 불러오기'),
+      h('button', { class: 'sm danger', onclick: revertToSite }, '편집 버리고 사이트 버전으로')));
+}
+function exportJson() {
+  const b = new Blob([C.format(st.data)], { type: 'application/json' }); const a = h('a', { href: URL.createObjectURL(b), download: `scenario-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('#fileImport').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const d = JSON.parse(await f.text()); if (!d.phases || !d.actors) throw new Error('RADR 시나리오 파일이 아닙니다'); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast('파일을 불러왔습니다 (되돌리기 가능)') } catch (er) { toast('불러오지 못했습니다: ' + er.message, true) }
+});
+async function revertToSite() {
+  if (!confirm('지금까지 편집한 내용을 버리고 사이트에 올라가 있는 버전을 다시 불러올까요? (되돌리기로 복구할 수 있습니다)')) return;
+  try { const d = await fetchRemote(); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast('사이트 버전을 불러왔습니다') } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) }
+}
+function ghHeaders() { const t = st.gh.token; return Object.assign({ Accept: 'application/vnd.github+json' }, t ? { Authorization: 'Bearer ' + t } : {}) }
+async function gh(path, opt = {}) {
+  const r = await fetch('https://api.github.com' + path, Object.assign({}, opt, { headers: Object.assign(ghHeaders(), opt.headers || {}) }));
+  if (!r.ok) { const j = await r.json().catch(() => ({})); const e = new Error(`${r.status} ${j.message || r.statusText}`); e.status = r.status; throw e }
+  return r.status === 204 ? null : r.json();
+}
+const repoPath = () => `/repos/${st.gh.owner}/${st.gh.repo}`;
+const b64utf8 = s => { const b = new TextEncoder().encode(s); let out = ''; for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(out) };
+const b64buf = buf => { const b = new Uint8Array(buf); let out = ''; for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(out) };
+const utf8b64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), c => c.charCodeAt(0)));
+async function fetchRemote(ref) {
+  const j = await gh(`${repoPath()}/contents/${SITE.path}?ref=${encodeURIComponent(ref || st.gh.branch)}`, { cache: 'no-store' });
+  if (!ref) st.baseSha = j.sha; return JSON.parse(utf8b64(j.content));
+}
+function inspDeploy(I) {
+  const g = st.gh; const saveGh = () => store.set('radr.editor.gh', g.remember ? g : Object.assign({}, g, { token: '' }));
+  const errs = issues().filter(x => x.level === 'error').length;
+  const changed = C.format(st.data) !== st.remoteStr;
+  const msg = h('input', { value: '', placeholder: '예: 굴착 단계에 덤프트럭 1대 추가' });
+  const log = h('div', { id: 'log', hidden: true });
+  const pendingList = Object.keys(pending).filter(p => D().actors.some(a => a.model?.url === p));
+  I.append(h('h2', {}, '사이트에 반영'), h('p', { class: 'sub' }, '편집한 내용을 GitHub 저장소에 저장하면 GitHub Pages가 1~2분 안에 사이트를 다시 만듭니다.'),
+    !changed && !pendingList.length ? h('div', { class: 'note' }, '사이트 버전과 같습니다. 반영할 변경이 없습니다.') : null,
+    pendingList.length ? h('div', { class: 'note warn' }, `함께 올라갈 3D 모델 파일: ${pendingList.join(', ')}`) : null,
+    errs ? h('div', { class: 'note bad' }, `검사 오류 ${errs}개가 있어 반영할 수 없습니다. 왼쪽 목록을 확인하세요.`) : null,
+    field('무엇을 바꿨나요? (변경 기록에 남습니다)', msg),
+    h('button', { class: 'pri', style: 'width:100%;padding:10px', disabled: !!errs || !g.token || (!changed && !pendingList.length), onclick: () => publish(msg.value.trim(), log) }, g.token ? '사이트에 반영하기' : '먼저 아래에서 GitHub 연결을 설정하세요'),
+    log,
+    h('h3', {}, 'GitHub 연결'),
+    h('div', { class: 'grid2' }, field('저장소', txt(() => `${g.owner}/${g.repo}`, v => { const [o, r] = v.split('/'); g.owner = (o || '').trim(); g.repo = (r || '').trim(); saveGh() }, { mono: true })), field('브랜치', txt(() => g.branch, v => { g.branch = v.trim(); saveGh() }, { mono: true }))),
+    field('토큰', h('input', { type: 'password', value: g.token, placeholder: 'github_pat_…', autocomplete: 'off', oninput: e => { g.token = e.target.value.trim(); saveGh() }, onchange: () => renderInspector() })),
+    chk(() => g.remember, v => { g.remember = v; saveGh() }, '이 브라우저에 토큰 기억하기 (개인 PC에서만)'),
+    h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: async () => { try { const r = await gh(repoPath()); toast(r.permissions && r.permissions.push ? '✓ 연결됨 · 쓰기 권한이 있습니다' : '연결됐지만 쓰기 권한이 없습니다. 토큰 권한(Contents: Read and write)을 확인하세요', !(r.permissions && r.permissions.push)) } catch (e) { toast('연결 실패: ' + e.message, true) } } }, '연결 확인')),
+    h('details', {}, h('summary', {}, '토큰 만드는 방법 (처음 한 번)'), h('ol', { style: 'font-size:13px;padding-left:18px;line-height:1.7' },
+      h('li', {}, h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener', style: 'color:var(--cyan)' }, 'GitHub 토큰 만들기 페이지'), ' 열기 (저장소 관리자 계정으로 로그인)'),
+      h('li', {}, 'Token name: radr-editor · Expiration: 원하는 기간'),
+      h('li', {}, 'Repository access → Only select repositories → ', h('b', {}, 'radr-sim')),
+      h('li', {}, 'Permissions → Repository permissions → ', h('b', {}, 'Contents: Read and write')),
+      h('li', {}, 'Generate token → 나온 값(github_pat_…)을 복사해 위 칸에 붙여넣기')),
+      h('p', { class: 'muted', style: 'font-size:12px' }, '토큰은 GitHub에만 전송됩니다. 공용 PC에서는 「기억하기」를 끄세요.')),
+    h('h3', {}, '변경 기록 · 이전 버전으로 되돌리기'));
+  const hist = h('div', {}); I.append(hist);
+  if (!st.history) { hist.append(h('div', { class: 'muted', style: 'font-size:13px' }, '불러오는 중…')); loadHistory().then(() => { if (st.tab === 'deploy') renderInspector() }) }
+  else if (st.history.error) hist.append(h('div', { class: 'note warn' }, '기록을 불러오지 못했습니다: ' + st.history.error));
+  else st.history.forEach(c => hist.append(h('div', { class: 'item', style: 'cursor:default' },
+    h('span', { class: 't', title: c.commit.message }, h('span', { class: 'muted mono', style: 'font-size:11.5px' }, new Date(c.commit.author.date).toLocaleString('ko-KR') + ' · '), c.commit.message.split('\n')[0]),
+    h('button', { class: 'sm fix', onclick: async () => { if (!confirm('이 버전을 편집기로 불러올까요? (불러온 뒤 「사이트에 반영」을 눌러야 사이트가 바뀝니다)')) return; try { const d = await fetchRemote(c.sha); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast('이전 버전을 불러왔습니다. 확인 후 「사이트에 반영」을 누르세요.') } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '불러오기'))));
+}
+async function loadHistory() {
+  try { st.history = await gh(`${repoPath()}/commits?path=${SITE.path}&sha=${encodeURIComponent(st.gh.branch)}&per_page=15`) } catch (e) { st.history = { error: e.message } }
+}
+async function publish(message, log) {
+  log.hidden = false; log.textContent = ''; const say = s => { log.textContent += s + '\n'; log.scrollTop = log.scrollHeight };
+  const btns = document.querySelectorAll('#insp button'); btns.forEach(b => b.disabled = true);
+  try {
+    if (issues().some(x => x.level === 'error')) throw new Error('검사 오류가 있습니다');
+    message = message || '시나리오 수정 (유지보수 도구)';
+    say('저장소 확인 중…');
+    const cur = await gh(`${repoPath()}/contents/${SITE.path}?ref=${encodeURIComponent(st.gh.branch)}`, { cache: 'no-store' });
+    if (st.baseSha && cur.sha !== st.baseSha) {
+      const remote = utf8b64(cur.content);
+      if (remote !== st.remoteStr && !confirm('편집을 시작한 뒤 다른 곳에서 사이트 시나리오가 바뀌었습니다.\n그래도 지금 편집한 내용으로 덮어쓸까요?\n(취소하면 반영하지 않습니다. 「편집 버리고 사이트 버전으로」로 최신 버전을 받을 수 있습니다)')) throw new Error('취소했습니다');
+    }
+    for (const path of Object.keys(pending)) {
+      if (!D().actors.some(a => a.model?.url === path)) continue;
+      say(`3D 모델 올리는 중: ${path}`);
+      const full = 'docs/sim/' + path; let sha;
+      try { sha = (await gh(`${repoPath()}/contents/${full}?ref=${encodeURIComponent(st.gh.branch)}`)).sha } catch (e) { if (e.status !== 404) throw e }
+      await gh(`${repoPath()}/contents/${full}`, { method: 'PUT', body: JSON.stringify({ message: `3D 모델 추가: ${path}`, content: b64buf(pending[path]), branch: st.gh.branch, sha }) });
+      delete pending[path]; IDB.del(path);
+    }
+    say('시나리오 저장 중…');
+    const text = C.format(st.data);
+    const res = await gh(`${repoPath()}/contents/${SITE.path}`, { method: 'PUT', body: JSON.stringify({ message, content: b64utf8(text), branch: st.gh.branch, sha: cur.sha }) });
+    st.baseSha = res.content.sha; st.remoteStr = text; updateStatus(); st.history = null;
+    say('✓ 저장 완료 (' + res.commit.sha.slice(0, 7) + ')');
+    say('사이트를 다시 만드는 중입니다. 보통 1~2분 걸립니다…');
+    toast('저장했습니다. 1~2분 뒤 사이트에 반영됩니다.');
+    waitPages(res.commit.sha, say);
+  } catch (e) { say('✗ ' + e.message); toast('반영하지 못했습니다: ' + e.message, true) }
+  finally { btns.forEach(b => b.disabled = false) }
+}
+async function waitPages(sha, say) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 6000));
+    try { const b = await gh(`${repoPath()}/pages/builds/latest`, { cache: 'no-store' }); if (b.commit === sha && b.status === 'built') { say('✓ 사이트에 반영되었습니다: https://' + st.gh.owner + '.github.io/' + st.gh.repo + '/sim/  (브라우저 캐시 때문에 안 보이면 새로고침)'); return } if (b.commit === sha && b.status === 'errored') { say('✗ 사이트 빌드 실패 — GitHub 저장소의 Actions/Pages 화면을 확인하세요'); return } }
+    catch (e) { if (i === 0) say('(배포 상태는 확인할 수 없지만, 보통 1~2분 뒤 반영됩니다)'); return }
+  }
+  say('아직 진행 중입니다. 잠시 뒤 사이트를 새로고침해 보세요.');
+}
+$('#bPublish').onclick = () => { st.tab = 'deploy'; st.history = null; renderAll() };
+$('#bCheck').onclick = () => { const is = issues(); if (!is.length) toast('✓ 문제가 없습니다'); else { st.tab = 'deploy'; renderAll(); toast(`검사 결과 ${is.length}개를 왼쪽에 표시했습니다`) } };
+
+// ================================================================ 도움말
+function listHelp(L) {
+  L.append(h('div', { class: 'help' },
+    h('h3', {}, '빠른 시작'),
+    h('ol', { style: 'padding-left:18px;font-size:13px;line-height:1.7' },
+      h('li', {}, '「공정 순서」에서 단계를 고르고 이름·시간을 고칩니다'),
+      h('li', {}, '「애니메이션」에서 장비가 지나갈 지점을 미리보기에 찍습니다'),
+      h('li', {}, '관절(붐·버킷)은 그래프의 점을 끌어 다듬습니다'),
+      h('li', {}, '「퀴즈」에서 문항을 고칩니다'),
+      h('li', {}, '오른쪽 위 「사이트에 반영」을 누릅니다')),
+    h('p', { class: 'muted', style: 'font-size:12.5px' }, '편집 내용은 이 브라우저에 자동 저장됩니다. 반영하기 전까지 사이트는 바뀌지 않습니다.')));
+}
+function inspHelp(I) {
+  I.append(h('div', { class: 'help' },
+    h('h2', {}, '사용 설명서'),
+    h('h3', {}, '화면 구성'), h('p', {}, '왼쪽은 목록, 가운데는 실제 시뮬레이터 미리보기, 오른쪽은 고르는 항목의 설정입니다. 고치는 즉시 미리보기에 반영됩니다. 아래 타임라인을 클릭하거나 끌면 원하는 시점으로 이동합니다.'),
+    h('h3', {}, '공법 순서 바꾸기'), h('p', {}, '「공정 순서」에서 단계를 끌어 놓습니다. 각 단계에 넣은 장비 움직임·공사 효과는 그 단계와 함께 이동합니다. 새 단계를 만들면 「애니메이션」에서 움직임을 채우세요.'),
+    h('h3', {}, '장비·인력 추가'), h('p', {}, '「장비·인력」에서 + 장비 / + 인력 / + 소품을 누릅니다. 장비는 기본 모델(휠로더, 굴삭기 등 9종) 중 하나를 고르고 색·크기를 바꿀 수 있습니다. 실사 모델을 쓰려면 「+ 3D 모델 파일」로 GLB 파일을 올립니다.'),
+    h('h3', {}, '움직임(액션) 넣기'), h('p', {}, '「애니메이션」에서 단계를 고른 뒤 「+ 액션 추가」. 이동 경로는 🎯 버튼을 누르고 미리보기 바닥을 클릭해 지점을 찍습니다. 각 지점의 시점(u)은 단계 시작 0 ~ 끝 1입니다.'),
+    h('h3', {}, '세밀한 조정'), h('ul', {},
+      h('li', {}, '타임라인의 ◆를 좌우로 끌기: 키 시점 조정'),
+      h('li', {}, '그래프의 점 끌기: 관절 각도·효과 진행도 조정 (Shift = 값만)'),
+      h('li', {}, '숫자 칸 + ↑↓ 키, 슬라이더'),
+      h('li', {}, '재생 속도 0.25×로 느리게 보며 확인'),
+      h('li', {}, '크레이터 크기(소·중·대)를 바꿔 모두 자연스러운지 확인')),
+    h('h3', {}, '실사 3D 모델 준비'), h('ul', {},
+      h('li', {}, 'GLB(한 파일) 형식, 25MB 이하 권장 · 미터 단위'),
+      h('li', {}, '움직이는 부품(붐·암·버킷 등)이 파일 안에서 별도 부품(노드)으로 나뉘어 있어야 관절로 움직일 수 있습니다'),
+      h('li', {}, '앞쪽이 +x를 보지 않으면 「방향 보정」으로 맞춥니다')),
+    h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 잘못 반영했다면 「저장·배포 → 변경 기록」에서 이전 버전을 불러와 다시 반영하면 됩니다.'),
+    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 (입력 칸 밖에서)')));
+}
+
+// ================================================================ keyboard, boot
+document.addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo() }
+  else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
+  else if (e.key === 'Escape' && !$('#pickBanner').hidden) $('#pickCancel').click();
+});
+$('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
+window.addEventListener('beforeunload', () => store.set('radr.editor.draft', st.data));
+(async function boot() {
+  let remote = null;
+  try { remote = await fetchRemote() } catch (e) { try { remote = await fetch('../sim/scenario.json', { cache: 'no-cache' }).then(r => r.json()) } catch (e2) { } }
+  st.remoteStr = remote ? C.format(remote) : '';
+  const draft = store.get('radr.editor.draft', null);
+  if (draft && remote && C.format(draft) !== st.remoteStr && confirm('저장만 하고 사이트에 반영하지 않은 편집 내용이 있습니다.\n이어서 편집할까요?\n\n[확인] 이어서 편집   [취소] 사이트의 현재 버전으로 시작')) st.data = draft;
+  else st.data = remote || draft;
+  if (!st.data) { $('#status').textContent = '시나리오를 불러오지 못했습니다. 인터넷 연결을 확인하세요.'; return }
+  await restorePending();
+  loadFrame(); renderAll();
+})();

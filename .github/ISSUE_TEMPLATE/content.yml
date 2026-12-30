@@ -1,0 +1,22 @@
+name: 내용 수정 요청
+description: 공법 순서, 장비 제원, 애니메이션, 퀴즈 문항을 바꿔 달라는 요청
+labels: [내용 수정]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 무엇을
+      multiple: true
+      options: [공정 순서·설명, 장비·인력, 애니메이션 동작, 퀴즈 문항, 안내 페이지 문구, 기타]
+    validations: { required: true }
+  - type: textarea
+    id: change
+    attributes:
+      label: 바꿀 내용
+      description: 지금 내용과 바뀌어야 할 내용을 함께 적어 주세요
+    validations: { required: true }
+  - type: input
+    id: source
+    attributes:
+      label: 근거 (교범·규정 등)
+      placeholder: "예: 교범 ○○○ 3-12항"

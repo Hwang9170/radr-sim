@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RADR 유지보수 도구</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<meta name="description" content="활주로 피해복구 시뮬레이터의 공정·장비·인력·애니메이션·퀴즈를 편집하고 사이트에 반영하는 도구">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+:root{
+  color-scheme: dark;
+  --bg:#0e1418; --panel:#141c22; --panel2:#1a242b; --line:#2a3842; --line2:#364853;
+  --fg:#e3e9ec; --muted:#8fa0aa; --accent:#f0b429; --accent-ink:#1a1405; --cyan:#5cc8e0; --ok:#62c98f; --bad:#e8705e; --warn:#f0b429;
+  --sans:"IBM Plex Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:6px 11px;cursor:pointer;line-height:1.25;white-space:nowrap}
+button:hover{border-color:var(--line2);background:#212d35}
+button.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button.pri:hover{filter:brightness(1.07)}
+button.danger{color:var(--bad)}
+button.ghost{background:transparent;border-color:transparent}
+button.sm{padding:3px 8px;font-size:12.5px}
+button:disabled{opacity:.45;cursor:default}
+input,select,textarea{background:#0f161b;border:1px solid var(--line);border-radius:5px;padding:6px 8px;width:100%;min-width:0}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(240,180,41,.35);border-color:var(--accent)}
+input[type=checkbox]{width:auto;accent-color:var(--accent)}
+input[type=color]{padding:2px;height:32px;width:52px}
+input[type=range]{padding:0;accent-color:var(--accent);border:none;background:none}
+input.bad{border-color:var(--bad)}
+textarea{resize:vertical;min-height:64px}
+.mono{font-family:var(--mono)}
+.muted{color:var(--muted)}
+#app{display:grid;grid-template-rows:52px 1fr;height:100%}
+header{display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0 8px 0 0;font-weight:700;white-space:nowrap}
+header h1 b{color:var(--accent)}
+#status{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status.dirty{color:var(--accent)}
+header .sp{flex:1}
+main{display:grid;grid-template-columns:300px minmax(0,1fr) 430px;min-height:0}
+#left{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--panel)}
+#tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:8px;border-bottom:1px solid var(--line)}
+#tabs button{padding:7px 4px;font-size:13px}
+#tabs button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#list{flex:1;overflow:auto;padding:8px}
+#listFoot{border-top:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:6px}
+#center{display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0}
+#frameWrap{position:relative;min-height:0;background:#000}
+#preview{width:100%;height:100%;border:0;display:block}
+#pickBanner{position:absolute;left:50%;top:12px;transform:translateX(-50%);background:var(--accent);color:var(--accent-ink);padding:8px 14px;border-radius:6px;font-weight:600;display:flex;gap:10px;align-items:center;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+#pickBanner button{background:rgba(0,0,0,.15);border-color:rgba(0,0,0,.25);color:inherit}
+#tl{border-top:1px solid var(--line);background:var(--panel);padding:8px 12px;display:grid;gap:6px;min-width:0}
+#tlRow{min-width:0}
+#tlRow{display:flex;align-items:center;gap:8px}
+#tlTrack{position:relative;height:38px;display:flex;min-width:0;border-radius:5px;overflow:hidden;cursor:pointer;background:#0f161b;user-select:none;touch-action:none}
+#tlTrack .seg{position:relative;border-right:1px solid var(--bg);display:flex;align-items:flex-end;padding:0 4px 3px;font:11px var(--mono);color:var(--muted);overflow:hidden;min-width:0}
+#tlTrack .seg.sel{background:rgba(240,180,41,.13);color:var(--accent)}
+#tlTrack .seg span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tlHead{position:absolute;top:0;bottom:0;width:2px;background:var(--accent);pointer-events:none;box-shadow:0 0 6px rgba(240,180,41,.7)}
+.tlKey{position:absolute;top:4px;width:11px;height:11px;margin-left:-5.5px;transform:rotate(45deg);background:var(--cyan);border:1px solid #0b2a33;cursor:ew-resize;z-index:2}
+.tlKey.on{background:var(--accent)}
+.tlWin{position:absolute;top:2px;height:5px;background:rgba(92,200,224,.45);border-radius:3px;pointer-events:none}
+#tlInfo{font:12px var(--mono);color:var(--muted);white-space:nowrap;min-width:150px}
+.seg-ctl{display:inline-flex;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.seg-ctl button{border:0;border-radius:0;padding:4px 9px;font-size:12.5px}
+.seg-ctl button.on{background:var(--accent);color:var(--accent-ink)}
+#right{border-left:1px solid var(--line);overflow:auto;background:var(--panel);min-height:0}
+#insp{padding:14px 16px 40px}
+#insp h2{font-size:16px;margin:0 0 2px}
+#insp h3{font-size:13px;margin:20px 0 8px;color:var(--muted);font-weight:600;letter-spacing:.02em;border-bottom:1px solid var(--line);padding-bottom:5px}
+.sub{color:var(--muted);font-size:12.5px;margin:0 0 12px}
+.f{margin:0 0 11px}
+.f>label{display:block;font-size:12.5px;color:var(--muted);margin:0 0 4px}
+.f .hint{font-size:11.5px;color:var(--muted);margin-top:3px}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1;min-width:0}
+#tlRow2>*{flex:0 0 auto}
+.row>.fix{flex:0 0 auto}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.sl{display:grid;grid-template-columns:1fr 78px;gap:8px;align-items:center}
+.chk{display:flex;gap:7px;align-items:center;font-size:13px;cursor:pointer}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.item{display:flex;align-items:center;gap:8px;padding:7px 8px;border:1px solid transparent;border-radius:5px;cursor:pointer;min-width:0}
+.item:hover{background:var(--panel2)}
+.item.on{background:rgba(240,180,41,.12);border-color:rgba(240,180,41,.5)}
+.item .n{font:12px var(--mono);color:var(--muted);flex:0 0 auto}
+.item .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .m{font-size:12px;color:var(--muted);flex:0 0 auto}
+.item .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(255,255,255,.3)}
+.item .mv{display:none;gap:2px}
+.item:hover .mv,.item.on .mv{display:flex}
+.item .mv button{padding:1px 6px;font-size:11px}
+.item.drag{opacity:.4}
+.item.over{border-top:2px solid var(--accent)}
+.grp{font-size:12px;color:var(--muted);margin:12px 4px 4px;display:flex;justify-content:space-between;align-items:center}
+.grp:first-child{margin-top:2px}
+.act{margin-left:14px}
+.act .t{font-size:13px}
+.badge{font-size:11px;padding:1px 6px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+table.keys{width:100%;border-collapse:collapse;font-size:12.5px}
+table.keys th{font-weight:500;color:var(--muted);text-align:left;padding:3px 3px;font-size:11.5px}
+table.keys td{padding:2px 3px;vertical-align:middle}
+table.keys tr.on td{background:rgba(240,180,41,.1)}
+table.keys input,table.keys select{padding:3px 5px;font-size:12.5px}
+table.keys .calc{font:10.5px var(--mono);color:var(--muted);display:block;line-height:1.2}
+svg.curve{width:100%;height:180px;background:#0f161b;border:1px solid var(--line);border-radius:5px;touch-action:none;user-select:none;display:block}
+.note{background:rgba(92,200,224,.08);border:1px solid rgba(92,200,224,.3);border-radius:6px;padding:9px 11px;font-size:12.5px;margin:8px 0}
+.note.warn{background:rgba(240,180,41,.08);border-color:rgba(240,180,41,.35)}
+.note.bad{background:rgba(232,112,94,.08);border-color:rgba(232,112,94,.4)}
+.issues{list-style:none;padding:0;margin:0;font-size:12.5px}
+.issues li{padding:6px 8px;border-left:3px solid var(--bad);background:rgba(232,112,94,.06);margin-bottom:4px;border-radius:0 4px 4px 0}
+.issues li.warn{border-left-color:var(--warn);background:rgba(240,180,41,.05)}
+.issues b{font-weight:600}
+#log{font:12px var(--mono);background:#0b1013;border:1px solid var(--line);border-radius:5px;padding:8px;white-space:pre-wrap;max-height:200px;overflow:auto;margin-top:8px}
+#toasts{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:6px;z-index:50}
+.toast{background:#1d2830;border:1px solid var(--line2);border-left:3px solid var(--accent);padding:9px 13px;border-radius:5px;box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:380px;font-size:13px}
+.toast.bad{border-left-color:var(--bad)}
+.empty{color:var(--muted);font-size:13px;padding:14px 6px;text-align:center}
+details{margin:8px 0}
+summary{cursor:pointer;color:var(--cyan);font-size:13px}
+.help p,.help li{font-size:13.5px;line-height:1.65}
+.help h3{color:var(--fg)!important}
+kbd{font:11.5px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:0 4px}
+#narrow{display:none}
+@media (max-width:1100px){main{grid-template-columns:260px minmax(0,1fr) 380px}}
+@media (max-width:900px){#app{display:none}#narrow{display:grid;place-items:center;height:100%;padding:24px;text-align:center;color:var(--muted)}}
+</style>
+</head>
+<body>
+<div id="narrow"><div><b style="color:var(--fg);font-size:16px">RADR 유지보수 도구</b><p>이 도구는 화면이 넓은 PC나 노트북에서 사용하세요 (가로 900px 이상).</p></div></div>
+<div id="app">
+  <header>
+    <h1><b>RADR</b> 유지보수 도구</h1>
+    <span id="status">불러오는 중…</span>
+    <span class="sp"></span>
+    <button id="bUndo" title="되돌리기 (Ctrl+Z)">↶ 되돌리기</button>
+    <button id="bRedo" title="다시 하기 (Ctrl+Y)">↷</button>
+    <button id="bCheck">검사</button>
+    <a href="../sim/" target="_blank" rel="noopener"><button>사이트 열기</button></a>
+    <button class="pri" id="bPublish">사이트에 반영</button>
+  </header>
+  <main>
+    <section id="left">
+      <nav id="tabs">
+        <button data-tab="phases">공정 순서</button>
+        <button data-tab="actors">장비·인력</button>
+        <button data-tab="anim">애니메이션</button>
+        <button data-tab="quiz">퀴즈</button>
+        <button data-tab="deploy">저장·배포</button>
+        <button data-tab="help">도움말</button>
+      </nav>
+      <div id="list"></div>
+      <div id="listFoot"></div>
+    </section>
+    <section id="center">
+      <div id="frameWrap">
+        <iframe id="preview" title="시뮬레이터 미리보기"></iframe>
+        <div id="pickBanner" hidden><span>미리보기 화면에서 위치를 클릭하세요</span><button id="pickCancel" class="sm">취소</button></div>
+      </div>
+      <div id="tl">
+        <div id="tlRow">
+          <button id="tlPlay" class="sm" title="재생/정지 (Space)">▶</button>
+          <div id="tlTrack" style="flex:1"><div id="tlHead"></div></div>
+          <span id="tlInfo">–</span>
+        </div>
+        <div id="tlRow2" class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <span class="seg-ctl" id="sizeSeg"><button data-s="small">소형 크레이터</button><button data-s="medium" class="on">중형</button><button data-s="large">대형</button></span>
+          <span class="seg-ctl" id="speedSeg"><button data-v="0.25">0.25×</button><button data-v="0.5">0.5×</button><button data-v="1" class="on">1×</button><button data-v="2">2×</button></span>
+          <span class="row fix" style="gap:6px"><label class="chk"><input type="checkbox" id="simPanels"> 시뮬레이터 패널</label><label class="chk"><input type="checkbox" id="autoCam" checked> 자동 카메라</label></span>
+        </div>
+      </div>
+    </section>
+    <aside id="right"><div id="insp"></div></aside>
+  </main>
+</div>
+<div id="toasts"></div>
+<input type="file" id="fileImport" accept=".json,application/json" hidden>
+<input type="file" id="fileModel" accept=".glb,.gltf,model/gltf-binary" hidden>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="../sim/scenario-core.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>
