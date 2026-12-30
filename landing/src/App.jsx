@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  PHASES, TOTAL_MIN, EQUIP, EQUIP_ORDER, SIZES, HOTSPOTS, CONTROLS, KEYS, QUIZ_SETS, GRADES,
-  LEVELS, XP_RULES, BADGES, AI_SAMPLES, LESSON, FAQ, simLink,
+  SIZES, HOTSPOTS, CONTROLS, KEYS, QUIZ_SETS, GRADES,
+  LEVELS, XP_RULES, BADGES, AI_SAMPLES, LESSON, FAQ, MAINTAIN, simLink, EDITOR, REPO,
 } from './data.js';
+import { useScenario } from './live.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 const hm = (m) => `${Math.floor(m / 60)}:${pad(m % 60)}`;
 const NAV = [
-  ['overview', '개요'], ['procedure', '11단계 절차'], ['screen', '화면 안내'], ['controls', '조작법'],
-  ['modes', '모드'], ['game', '레벨·배지'], ['equipment', '장비'], ['teacher', '교관 가이드'], ['faq', 'FAQ'],
+  ['overview', '개요'], ['procedure', '복구 절차'], ['screen', '화면 안내'], ['controls', '조작법'],
+  ['modes', '모드'], ['game', '레벨·배지'], ['equipment', '장비'], ['teacher', '교관 가이드'], ['maintain', '유지보수'], ['faq', 'FAQ'],
 ];
 
 function Nav() {
@@ -32,7 +33,8 @@ function Nav() {
   );
 }
 
-function Hero() {
+function Hero({ sc }) {
+  const total = sc.phases.reduce((t, p) => t + (+p.min || 0), 0);
   return (
     <section className="hero" id="top">
       <div className="wrap herogrid">
@@ -40,8 +42,8 @@ function Hero() {
           <p className="eyebrow">RADR · Rapid Airfield Damage Repair</p>
           <h1>활주로 피해복구,<br />3D로 보고 문제로 확인합니다</h1>
           <p className="lead">
-            공습으로 파인 활주로 크레이터를 11단계 절차에 따라 복구하는 과정을 실사형 3D로 재생합니다.
-            장비 9종의 움직임과 지층 단면을 직접 돌려 보고, 평가 모드와 AI 교관으로 배운 내용을 확인한 뒤
+            공습으로 파인 활주로 크레이터를 {sc.phases.length}단계 절차에 따라 복구하는 과정을 실사형 3D로 재생합니다.
+            장비 {sc.order.length}종의 움직임과 지층 단면을 직접 돌려 보고, 평가 모드와 AI 교관으로 배운 내용을 확인한 뒤
             결과를 교관에게 제출할 수 있습니다. 설치 없이 PC와 휴대폰 브라우저에서 바로 열립니다.
           </p>
           <div className="cta">
@@ -50,10 +52,10 @@ function Hero() {
             <a className="btn ghost" href="#screen">화면 사용법 먼저 보기 ↓</a>
           </div>
           <dl className="stats">
-            <div><dt>복구 절차</dt><dd>11단계</dd></div>
-            <div><dt>투입 장비</dt><dd>9종</dd></div>
+            <div><dt>복구 절차</dt><dd>{sc.phases.length}단계</dd></div>
+            <div><dt>투입 장비</dt><dd>{sc.order.length}종</dd></div>
             <div><dt>평가 유형</dt><dd>3종</dd></div>
-            <div><dt>예시 총 소요</dt><dd>{hm(TOTAL_MIN)}</dd></div>
+            <div><dt>예시 총 소요</dt><dd>{hm(total)}</dd></div>
           </dl>
         </div>
         <figure className="shot herofig">
@@ -108,15 +110,17 @@ function Overview() {
   );
 }
 
-function Procedure() {
-  const [i, setI] = useState(0);
+function Procedure({ sc }) {
+  const PHASES = sc.phases, EQUIP = sc.equip;
+  const [sel, setI] = useState(0);
+  const i = Math.min(sel, PHASES.length - 1);
   const p = PHASES[i];
   let acc = 0;
   const starts = PHASES.map((q) => { const s = acc; acc += q.min; return s; });
   return (
     <section id="procedure" className="sec alt">
       <div className="wrap">
-        <SecHead n="02" t="11단계 복구 절차" d="단계를 누르면 무엇을 하는지, 시뮬레이터에서 무엇이 보이는지 설명합니다. 「이 단계부터 보기」를 누르면 그 장면에서 시뮬레이터가 열립니다." />
+        <SecHead n="02" t={`${PHASES.length}단계 복구 절차`} d="단계를 누르면 무엇을 하는지, 시뮬레이터에서 무엇이 보이는지 설명합니다. 「이 단계부터 보기」를 누르면 그 장면에서 시뮬레이터가 열립니다." />
         <div className="proc">
           <ol className="plist">
             {PHASES.map((q, j) => (
@@ -128,14 +132,14 @@ function Procedure() {
             ))}
           </ol>
           <article className="pdetail" aria-live="polite">
-            <p className="k">단계 {pad(i)} / 10 · {p.en}</p>
+            <p className="k">단계 {pad(i)} / {pad(PHASES.length - 1)} · {p.en}</p>
             <h3>{p.title}</h3>
             <p className="pill">소요 {p.min}분 · 누적 T+{hm(starts[i])}~{hm(starts[i] + p.min)}</p>
             <p className="goal">{p.goal}</p>
             <h4>세부 작업</h4>
             <ol className="steps">{p.steps.map((s) => <li key={s}>{s}</li>)}</ol>
             <h4>시뮬레이터에서 보이는 것</h4>
-            <p>{p.see}</p>
+            <p>{p.see || '—'}</p>
             <h4>투입 장비</h4>
             <div className="chips">
               {p.equip.length ? p.equip.map((k) => <a key={k} href="#equipment" className="chip">{EQUIP[k].name}</a>)
@@ -143,7 +147,7 @@ function Procedure() {
             </div>
             <div className="cta">
               <a className="btn pri" href={simLink({ phase: i })}>이 단계부터 보기</a>
-              {i < 10 && <button className="btn" onClick={() => setI(i + 1)}>다음 단계 설명 →</button>}
+              {i < PHASES.length - 1 && <button className="btn" onClick={() => setI(i + 1)}>다음 단계 설명 →</button>}
             </div>
           </article>
         </div>
@@ -376,11 +380,12 @@ function Game() {
   );
 }
 
-function Equipment() {
+function Equipment({ sc }) {
+  const PHASES = sc.phases, EQUIP = sc.equip, EQUIP_ORDER = sc.order;
   return (
     <section id="equipment" className="sec">
       <div className="wrap">
-        <SecHead n="07" t="투입 장비 9종" d="3D 화면이나 브리핑의 장비 칩을 누르면 같은 제원 카드가 열립니다. 제원은 교육용 대표값입니다." />
+        <SecHead n="07" t={`투입 장비 ${EQUIP_ORDER.length}종`} d="3D 화면이나 브리핑의 장비 칩을 누르면 같은 제원 카드가 열립니다. 제원은 교육용 대표값입니다." />
         <div className="equip">
           {EQUIP_ORDER.map((k) => {
             const e = EQUIP[k];
@@ -419,11 +424,45 @@ function Teacher() {
   );
 }
 
+function Maintain() {
+  return (
+    <section id="maintain" className="sec">
+      <div className="wrap">
+        <SecHead n="09" t="유지보수 체계" d="교범이 바뀌거나 장비가 늘어도 코딩 없이 고칩니다. 유지보수 도구에서 미리보기로 확인하고, 버튼 하나로 사이트에 반영합니다." />
+        <div className="feats two-shots">
+          {MAINTAIN.shots.map(([img, t, d]) => (
+            <figure key={img} className="feat">
+              <img src={`./shots/${img}.jpg`} alt={t} loading="lazy" width="1440" height="860" />
+              <figcaption><b>{t}</b><span>{d}</span></figcaption>
+            </figure>
+          ))}
+        </div>
+        <div className="two">
+          {MAINTAIN.cards.map(([t, items]) => <Card key={t} t={t} items={items} />)}
+        </div>
+        <h3 style={{ marginTop: 32 }}>바꾸는 순서</h3>
+        <ol className="flow">
+          {MAINTAIN.flow.map(([t, d]) => <li key={t}><b>{t}</b><p>{d}</p></li>)}
+        </ol>
+        <div className="two">
+          <Card t="자동으로 지키는 것" items={MAINTAIN.auto} />
+          <Card t="역할 나누기" items={MAINTAIN.roles} />
+        </div>
+        <div className="cta">
+          <a className="btn pri" href={EDITOR}>유지보수 도구 열기</a>
+          <a className="btn" href={`${REPO}/blob/main/MAINTENANCE.md`}>운영 매뉴얼</a>
+          <a className="btn ghost" href={`${REPO}/issues/new/choose`}>오류 신고 · 내용 수정 요청</a>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Faq() {
   return (
     <section id="faq" className="sec">
       <div className="wrap">
-        <SecHead n="09" t="자주 묻는 질문" />
+        <SecHead n="10" t="자주 묻는 질문" />
         <div className="faq">
           {FAQ.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}
         </div>
@@ -460,6 +499,7 @@ function Card({ t, items }) {
 }
 
 export default function App() {
+  const sc = useScenario();
   useEffect(() => {
     if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
   }, []);
@@ -467,12 +507,12 @@ export default function App() {
     <>
       <Nav />
       <main>
-        <Hero /><Overview /><Procedure /><Screen /><Controls /><Modes /><Game /><Equipment /><Teacher /><Faq />
+        <Hero sc={sc} /><Overview /><Procedure sc={sc} /><Screen /><Controls /><Modes /><Game /><Equipment sc={sc} /><Teacher /><Maintain /><Faq />
       </main>
       <footer className="foot">
         <div className="wrap">
           <p>활주로 피해복구(RADR) 교육용 시뮬레이션 · 수치와 소요 시간은 교육용 예시값이며 실제 작업은 부대 교범과 기술지시서를 따릅니다.</p>
-          <p><a href={simLink()}>시뮬레이터 열기</a> · <a href="#top">맨 위로</a></p>
+          <p><a href={simLink()}>시뮬레이터 열기</a> · <a href={EDITOR}>유지보수 도구</a> · <a href={`${REPO}/blob/main/MAINTENANCE.md`}>운영 매뉴얼</a> · <a href="#top">맨 위로</a></p>
         </div>
       </footer>
     </>

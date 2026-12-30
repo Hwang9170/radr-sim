@@ -1,7 +1,10 @@
-// Content for the landing page. Values mirror docs/sim/index.html — keep them in sync
-// when the simulator's phases, equipment, scoring or badges change.
+// Content for the landing page.
+// PHASES / EQUIP below are only the built-in fallback: the page loads the live list from
+// docs/sim/scenario.json (see live.js). Scoring, badges and controls still mirror docs/sim/index.html.
 
 export const SIM = './sim/';
+export const EDITOR = './editor/';
+export const REPO = 'https://github.com/Hwang9170/radr-sim';
 export const simLink = (params) => {
   const q = new URLSearchParams(params || {}).toString();
   return SIM + (q ? '?' + q : '');
@@ -185,3 +188,26 @@ export const FAQ = [
   ['특정 단계나 평가를 바로 열 수 있나요?', '네. 주소 뒤에 파라미터를 붙이면 됩니다. 예) sim/?phase=4 (굴착 단계), sim/?size=large (대형 크레이터), sim/?mode=quiz&quiz=english (영어 퀴즈 바로 시작), sim/?mode=ai (AI 교관). 이 페이지의 버튼들도 이 방식으로 연결되어 있습니다.'],
   ['인터넷이 없어도 되나요?', '처음 열 때 3D 엔진과 글꼴을 인터넷에서 받아 오므로 연결이 필요합니다. 한 번 열린 뒤의 학습·평가·AI 교관 동작은 서버와 통신하지 않습니다.'],
 ];
+
+// 「유지보수 체계」 section
+export const MAINTAIN = {
+  shots: [
+    ['editor', '키프레임을 그래프로 다듬기', '굴삭기 붐·암·버킷 같은 관절의 움직임을 곡선의 점을 끌어 조정하면, 가운데 미리보기에 실제 시뮬레이터 화면이 바로 바뀝니다.'],
+    ['editor-drag', '끌어다 놓고, 끌어서 옮기기', '부품함의 장비·작업자·라바콘을 현장으로 끌어 놓으면 그 단계에 등장하고, 번호 점을 끌어 이동 경로를 다듬습니다.'],
+  ],
+  cards: [
+    ['공법 순서', ['단계 추가·삭제, 끌어서 순서 바꾸기', '제목·목표·세부 절차·소요 시간·계기판', '이 안내 페이지의 절차 설명도 함께 편집', '순서를 바꿔도 장비 움직임과 학습 기록 유지']],
+    ['장비·인력·소품', ['기본 장비 모델 9종 · 색과 크기 변경', '작업자, 라바콘, 바리케이드, 조명탑, 자재 상자', '실사 3D 모델(GLB)을 불러와 붐·버킷·바퀴 연결', '목록에서 현장으로 끌어 놓아 바로 배치']],
+    ['애니메이션', ['이동 경로 지점을 미리보기에서 끌어 조정', '관절 키프레임 곡선, 회전·먼지·자세·진동', '경로 자동 만들기: 왕복 패스, 사각형 둘레, 대기', '방향키 0.1 m 미세 이동, 0.5 m 격자, 단계 반복 재생']],
+    ['퀴즈', ['문항·정답·오답·해설 편집', '틀렸을 때 다시 볼 단계 연결', '평가에 필요한 분류별 문항 수 자동 검사', '미리보기에서 바로 풀어 보기']],
+  ],
+  flow: [
+    ['편집', '유지보수 도구에서 고칩니다. 브라우저에 자동 저장됩니다.'],
+    ['미리보기', '실제 시뮬레이터로 소형·중형·대형 크레이터를 재생해 확인합니다.'],
+    ['검사', '빈 문항, 없는 장비, 잘못된 수식이 있으면 반영이 막히고 위치를 알려 줍니다.'],
+    ['사이트에 반영', 'GitHub에 저장되고 1~2분 뒤 사이트가 바뀝니다.'],
+    ['되돌리기', '변경 기록에서 이전 버전을 불러와 다시 반영합니다.'],
+  ],
+  auto: ['저장할 때마다 시나리오 검사와 브라우저 자동 테스트', '매주 월요일 실제 사이트와 외부 라이브러리 점검, 문제가 생기면 이슈 자동 등록', '매월 의존성 업데이트 제안', '오류 신고 · 내용 수정 요청 양식'],
+  roles: ['교관·담당자: 공법, 장비, 애니메이션, 퀴즈 내용 (유지보수 도구)', '개발 담당: 새 모델 종류·효과·화면 기능 (코드, PR)', '모두: 이상한 점은 오류 신고 양식으로'],
+};
