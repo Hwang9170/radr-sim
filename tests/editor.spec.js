@@ -13,7 +13,7 @@ async function open(page) {
   // keep tests offline from the GitHub API: the editor falls back to ../sim/scenario.json
   await page.route('https://api.github.com/**', r => r.fulfill({ status: 404, body: '{}' }));
   await page.goto('editor/');
-  await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('radr.editor')).forEach(k => localStorage.removeItem(k)));
+  await page.evaluate(() => { Object.keys(localStorage).filter(k => k.startsWith('radr.editor')).forEach(k => localStorage.removeItem(k)); localStorage.setItem('radr.editor.tour', 'true') });
   await page.reload();
   await page.waitForFunction(() => { const f = document.getElementById('preview'); return f && f.contentWindow && f.contentWindow.RADR_EDIT && !f.contentWindow.document.getElementById('loading') }, null, { timeout: 60_000 });
 }
@@ -177,4 +177,30 @@ test('finder jumps to an item; publish tab lists what changed; timeline edge set
   await expect(page.locator('#tabs [data-tab=phases]')).toHaveClass(/on/);
   await expect(page.locator('#list .item').first()).toHaveClass(/on/);
   expect(errs).toEqual([]);
+});
+
+test('first visit shows the screen guide once; check results jump to the problem', async ({ page }) => {
+  page.on('dialog', d => d.dismiss());
+  await page.route('https://api.github.com/**', r => r.fulfill({ status: 404, body: '{}' }));
+  await page.goto('editor/');
+  await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('radr.editor')).forEach(k => localStorage.removeItem(k)));
+  await page.reload();
+  await expect(page.locator('#tourCard')).toBeVisible({ timeout: 30_000 });
+  for (let i = 0; i < 7; i++) await page.locator('#tourCard button.pri').click();
+  await expect(page.locator('#tourCard')).toHaveCount(0);
+  await page.reload();
+  await page.waitForFunction(() => { const f = document.getElementById('preview'); return f.contentWindow.RADR_EDIT && !f.contentWindow.document.getElementById('loading') }, null, { timeout: 60_000 });
+  await page.waitForTimeout(800);
+  await expect(page.locator('#tourCard')).toHaveCount(0);
+  // a blank quiz option is an error; clicking it opens that question
+  await page.click('#tabs [data-tab=quiz]');
+  await page.locator('#list .item').nth(4).click();
+  await page.locator('#insp input').nth(2).fill('');
+  await page.click('#tabs [data-tab=phases]');
+  await page.click('#bCheck');
+  const li = page.locator('#list .issues li.go', { hasText: '종합 5번' });
+  await expect(li).toHaveCount(1);
+  await li.click();
+  await expect(page.locator('#tabs [data-tab=quiz]')).toHaveClass(/on/);
+  await expect(page.locator('#list .item.on .n')).toHaveText('05');
 });

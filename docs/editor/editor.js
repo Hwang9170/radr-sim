@@ -325,7 +325,7 @@ function goTo(nav) {
   if (st.tab === 'deploy') st.history = null;
   fixSel();
   const a = st.act !== null && p ? p.actions[st.act] : null, pr = st.proc !== null && p ? p.process[st.proc] : null;
-  if (st.tab !== 'quiz' && st.tab !== 'deploy') seekPhaseU(st.phase, a ? (a.type === 'move' ? (a.keys?.[0]?.u ?? 0) : (a.from ?? 0)) + 0.001 : pr ? (pr.keys?.[0]?.[0] ?? 0) : 0.02);
+  if (st.tab !== 'quiz' && st.tab !== 'deploy') seekPhaseU(st.phase, nav.u !== undefined ? nav.u : a ? (a.type === 'move' ? (a.keys?.[0]?.u ?? 0) : (a.from ?? 0)) + 0.001 : pr ? (pr.keys?.[0]?.[0] ?? 0) : 0.02);
   renderAll();
 }
 
@@ -1075,7 +1075,7 @@ function listDeploy(L) {
   L.append(h('div', { class: 'grp' }, h('span', {}, '검사 결과')));
   if (!is.length) L.append(h('div', { class: 'note' }, '✓ 문제가 없습니다. 반영할 수 있습니다.'));
   else L.append(h('div', { class: errs.length ? 'note bad' : 'note warn' }, errs.length ? `오류 ${errs.length}개 · 고친 뒤에 반영할 수 있습니다` : `확인 권장 ${warns.length}개 (반영은 가능)`),
-    h('ul', { class: 'issues' }, is.map(x => h('li', { class: x.level }, h('b', {}, x.where), h('br'), x.msg))));
+    h('ul', { class: 'issues' }, is.map(x => h('li', { class: x.level + (x.nav ? ' go' : ''), title: x.nav ? '눌러서 고칠 곳으로 이동' : '', onclick: x.nav ? () => goTo(x.nav) : null }, h('b', {}, x.where), h('br'), x.msg))));
   const df = siteDiff();
   L.append(h('div', { class: 'grp' }, h('span', {}, '바뀐 내용 (사이트 버전 대비)'), h('span', { class: 'badge' }, df.length)));
   L.append(df.length ? diffList(df) : h('div', { class: 'muted', style: 'font-size:12px;margin:0 6px 6px' }, '사이트 버전과 같습니다'));
@@ -1189,11 +1189,40 @@ async function waitPages(sha, say) {
   say('아직 진행 중입니다. 잠시 뒤 사이트를 새로고침해 보세요.');
 }
 $('#bPublish').onclick = () => { st.tab = 'deploy'; st.history = null; renderAll() };
-$('#bCheck').onclick = () => { const is = issues(); if (!is.length) toast('✓ 문제가 없습니다'); else { st.tab = 'deploy'; renderAll(); toast(`검사 결과 ${is.length}개를 왼쪽에 표시했습니다`) } };
+$('#bCheck').onclick = () => { const is = issues(); if (!is.length) toast('✓ 문제가 없습니다'); else { st.tab = 'deploy'; st.history = null; renderAll(); toast(`검사 결과 ${is.length}개를 왼쪽에 표시했습니다. 누르면 고칠 곳으로 이동합니다`) } };
+
+// ================================================================ first-run guide (a card that points at each part of the screen)
+const TOUR = [
+  ['#tabs', '1. 무엇을 고칠지 고르기', '공정 순서, 장비·인력, 애니메이션, 퀴즈 중 고를 작업을 누릅니다.'],
+  ['#left', '2. 목록', '고칠 단계·장비·문항을 고릅니다. 「끌어다 놓기」 칸의 장비·작업자·라바콘을 가운데 화면으로 끌어 놓으면 그 자리에 배치됩니다.'],
+  ['#frameWrap', '3. 실제 시뮬레이터 미리보기', '고치면 바로 바뀝니다. 「애니메이션」에서 번호 점을 끌면 장비가 지나가는 위치가 바뀝니다.'],
+  ['#tl', '4. 타임라인', '눌러서 원하는 시점으로 이동합니다. ◆를 끌면 동작 시점, 단계 칸 오른쪽 끝을 끌면 단계 길이가 바뀝니다.'],
+  ['#right', '5. 세부 설정', '고른 항목의 이름, 시간, 위치, 색 같은 값을 고칩니다. 잘못 고쳐도 Ctrl+Z로 되돌릴 수 있습니다.'],
+  ['#bFind', '6. 찾기', 'Ctrl+K를 누르고 「굴삭기」, 「다짐」처럼 치면 그 항목으로 바로 갑니다.'],
+  ['#bPublish', '7. 사이트에 반영', '바뀐 항목 목록을 확인하고 반영합니다. 누르기 전까지 실제 사이트는 바뀌지 않으며, 편집 내용은 이 브라우저에 자동 저장됩니다.'],
+];
+let tourStep = -1;
+function tour(n) {
+  document.querySelectorAll('#tourHi,#tourCard').forEach(e => e.remove());
+  if (n < 0 || n >= TOUR.length) { tourStep = -1; store.set('radr.editor.tour', true); return }
+  tourStep = n; const [sel, title, body] = TOUR[n]; const r = $(sel).getBoundingClientRect();
+  document.body.append(h('div', { id: 'tourHi', style: `left:${r.left - 4}px;top:${r.top - 4}px;width:${r.width + 8}px;height:${r.height + 8}px` }));
+  const card = h('div', { id: 'tourCard', role: 'dialog', 'aria-label': '화면 안내' }, h('b', {}, title), h('p', {}, body),
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('button', { class: 'sm ghost', onclick: () => tour(-1) }, '건너뛰기'),
+      h('span', { class: 'row fix', style: 'gap:6px' }, n ? h('button', { class: 'sm', onclick: () => tour(n - 1) }, '이전') : null, h('button', { class: 'sm pri', onclick: () => tour(n + 1) }, n === TOUR.length - 1 ? '시작하기' : `다음 (${n + 1}/${TOUR.length})`))));
+  document.body.append(card);
+  // beside the target where there is room: below, above, then right/left
+  const cw = card.offsetWidth, chh = card.offsetHeight, W = innerWidth, H = innerHeight; let x, y;
+  if (r.bottom + chh + 16 < H) { y = r.bottom + 12; x = r.left } else if (r.top - chh - 16 > 0) { y = r.top - chh - 12; x = r.left }
+  else { y = r.top + 12; x = r.right + cw + 16 < W ? r.right + 12 : r.left - cw - 12 }
+  card.style.left = Math.max(12, Math.min(W - cw - 12, x)) + 'px'; card.style.top = Math.max(12, Math.min(H - chh - 12, y)) + 'px';
+}
+window.addEventListener('resize', () => { if (tourStep >= 0) tour(tourStep) });
 
 // ================================================================ 도움말
 function listHelp(L) {
   L.append(h('div', { class: 'help' },
+    h('button', { class: 'sm', style: 'margin-bottom:8px', onclick: () => tour(0) }, '화면 안내 다시 보기'),
     h('h3', {}, '빠른 시작'),
     h('ol', { style: 'padding-left:18px;font-size:13px;line-height:1.7' },
       h('li', {}, '「공정 순서」에서 단계를 고르고 이름·시간을 고칩니다'),
@@ -1229,6 +1258,7 @@ function inspHelp(I) {
       h('li', {}, 'GLB(한 파일) 형식, 25MB 이하 권장 · 미터 단위'),
       h('li', {}, '움직이는 부품(붐·암·버킷 등)이 파일 안에서 별도 부품(노드)으로 나뉘어 있어야 관절로 움직일 수 있습니다'),
       h('li', {}, '앞쪽이 +x를 보지 않으면 「방향 보정」으로 맞춥니다')),
+    h('h3', {}, '검사'), h('p', {}, '「검사」는 반영을 막는 오류와, 반영은 되지만 확인이 필요한 항목(장비끼리 겹침, 투입 장비 목록과 움직임이 다름, 화면 변화가 없는 단계 등)을 보여 줍니다. 항목을 누르면 고칠 곳으로 이동합니다.'),
     h('h3', {}, '빠른 찾기'), h('p', {}, h('kbd', {}, 'Ctrl+K'), ' 또는 ', h('kbd', {}, '/'), '를 누르고 단어를 치면 단계·장비·동작·퀴즈 문항을 찾아 바로 이동합니다. 예: 「굴삭기 되메우기」, 「다짐」, 「덤프」.'),
     h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 반영 전 「저장·배포」 왼쪽에 사이트 버전과 달라진 항목이 모두 나오며, 누르면 그 항목으로 이동합니다. 잘못 반영했다면 「변경 기록」에서 「비교」로 차이를 확인하고, 이전 버전을 「불러오기」 한 뒤 다시 반영하면 됩니다.'),
     h('h3', {}, '액션 복사'), h('p', {}, '「애니메이션」에서 액션을 고르고 「복사」(또는 장비 이름 옆 「모두 복사」) → 다른 단계를 고르고 「붙여넣기」. 같은 동작을 여러 단계에 쓸 때 편합니다.'),
@@ -1246,6 +1276,7 @@ document.addEventListener('keydown', e => {
   else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
   else if (!typing && (nudge(e) || rotateSel(e))) e.preventDefault();
   else if (e.key === 'Escape' && !$('#pickBanner').hidden) $('#pickCancel').click();
+  else if (e.key === 'Escape' && tourStep >= 0) tour(-1);
 });
 $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
 window.addEventListener('beforeunload', () => store.set('radr.editor.draft', st.data));
@@ -1259,4 +1290,5 @@ window.addEventListener('beforeunload', () => store.set('radr.editor.draft', st.
   if (!st.data) { $('#status').textContent = '시나리오를 불러오지 못했습니다. 인터넷 연결을 확인하세요.'; return }
   await restorePending();
   loadFrame(); renderAll();
+  if (!store.get('radr.editor.tour', false)) setTimeout(() => tour(0), 400);
 })();

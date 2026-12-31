@@ -86,15 +86,17 @@
     return { S, R, upR, D: c.depth, L: c.lip, LANE: lane || 28, PI: Math.PI };
   }
 
-  // ---------- validation (returns [{level:'error'|'warn', where, msg}]) ----------
+  // ---------- validation (returns [{level:'error'|'warn', where, msg, nav}]) ----------
+  // nav = where the editor should jump to fix it (same shape as diff() entries)
   function validate(sc) {
-    const out = []; const err = (where, msg) => out.push({ level: 'error', where, msg }); const warn = (where, msg) => out.push({ level: 'warn', where, msg });
+    const out = []; let nav = null;
+    const err = (where, msg, n) => out.push({ level: 'error', where, msg, nav: n || nav }); const warn = (where, msg, n) => out.push({ level: 'warn', where, msg, nav: n || nav });
     if (!sc || typeof sc !== 'object') { err('전체', '시나리오가 비어 있습니다'); return out }
     const phases = sc.phases || [], actors = sc.actors || [];
     if (!phases.length) err('공정', '단계가 하나도 없습니다');
     const pids = new Set(), aids = new Map();
     actors.forEach((a, i) => {
-      const w = `장비·인력 「${a.name || a.id || i + 1}」`;
+      const w = `장비·인력 「${a.name || a.id || i + 1}」`; nav = { tab: 'actors', actor: a.id };
       if (!a.id || !/^[a-z][a-z0-9_]*$/.test(a.id)) err(w, 'ID는 영문 소문자로 시작하고 영문·숫자·_만 쓸 수 있습니다');
       if (aids.has(a.id)) err(w, `ID "${a.id}"가 중복됩니다`); aids.set(a.id, a);
       if (!KINDS[a.kind]) err(w, `종류가 올바르지 않습니다: ${a.kind}`);
@@ -107,7 +109,7 @@
     const vars = craterVars('large', sc.lane);
     const chkExpr = (w, v) => { try { evalExpr(v, vars) } catch (e) { err(w, e.message) } };
     phases.forEach((p, i) => {
-      const w = `단계 ${String(i).padStart(2, '0')} 「${p.title || p.id}」`;
+      const w = `단계 ${String(i).padStart(2, '0')} 「${p.title || p.id}」`; nav = { tab: 'phases', phase: p.id };
       if (!p.id || !/^[a-z][a-z0-9_]*$/.test(p.id)) err(w, '단계 ID는 영문 소문자로 시작해야 합니다');
       if (pids.has(p.id)) err(w, `단계 ID "${p.id}"가 중복됩니다`); pids.add(p.id);
       if (!p.title) err(w, '제목이 비어 있습니다');
@@ -116,11 +118,12 @@
       if (p.meter && !METERS[p.meter.type]) err(w, `계기판 종류가 올바르지 않습니다: ${p.meter.type}`);
       (p.equip || []).forEach(id => { if (!aids.has(id)) err(w, `투입 장비 "${id}"가 장비 목록에 없습니다`) });
       (p.process || []).forEach((pr, j) => {
+        nav = { tab: 'anim', phase: p.id, proc: j };
         if (!EFFECTS[pr.effect]) err(w, `공사 효과 종류가 올바르지 않습니다: ${pr.effect}`);
         chkKeys(w + ` · 효과 ${EFFECTS[pr.effect] || pr.effect}`, pr.keys);
       });
       (p.actions || []).forEach((a, j) => {
-        const aw = `${w} · 액션 ${j + 1} (${ACTIONS[a.type] || a.type})`;
+        const aw = `${w} · 액션 ${j + 1} (${ACTIONS[a.type] || a.type})`; nav = { tab: 'anim', phase: p.id, act: j, actor: a.actor };
         if (!ACTIONS[a.type]) { err(aw, `액션 종류가 올바르지 않습니다: ${a.type}`); return }
         const actor = aids.get(a.actor);
         if (!actor) { err(aw, `대상 "${a.actor}"가 장비·인력 목록에 없습니다`); return }
@@ -137,6 +140,7 @@
         if (a.type === 'pose' && !POSES[a.pose]) err(aw, `자세가 올바르지 않습니다: ${a.pose}`);
         if (a.type === 'pose' && actor.kind !== 'person') warn(aw, '자세는 인력에만 적용됩니다');
       });
+      lintPhase(p, w, aids);
     });
     function chkKeys(w, keys) {
       if (!Array.isArray(keys) || !keys.length) { err(w, '키프레임이 없습니다'); return }
@@ -145,8 +149,8 @@
     function rng(w, a, b) { if (a !== undefined && !(a >= 0 && a <= 1)) err(w, '시작 시점은 0~1'); if (b !== undefined && !(b >= 0 && b <= 1)) err(w, '끝 시점은 0~1'); if (a !== undefined && b !== undefined && a >= b) err(w, '끝 시점은 시작 시점보다 뒤여야 합니다') }
     // quiz
     const q = sc.quiz || {};
-    const chkQ = (list, name) => (list || []).forEach((x, i) => {
-      const w = `퀴즈 ${name} ${i + 1}번`;
+    const chkQ = (list, name, set) => (list || []).forEach((x, i) => {
+      const w = `퀴즈 ${name} ${i + 1}번`; nav = { tab: 'quiz', set, quiz: i };
       if (!x.q) err(w, '질문이 비어 있습니다');
       if (!Array.isArray(x.o) || x.o.length < 2) err(w, '보기가 2개 이상 필요합니다');
       else { if (x.o.some(o => !String(o || '').trim())) err(w, '빈 보기가 있습니다'); if (new Set(x.o).size !== x.o.length) err(w, '같은 보기가 두 번 있습니다') }
@@ -154,12 +158,47 @@
       if (x.sc !== undefined && x.sc !== null && x.sc !== '' && !pids.has(x.sc)) err(w, `장면 단계 "${x.sc}"가 없습니다`);
       if (!x.ex) warn(w, '해설이 비어 있습니다');
     });
-    chkQ(q.general, '종합'); chkQ(q.english, '영어');
+    chkQ(q.general, '종합', 'general'); chkQ(q.english, '영어', 'english');
+    nav = { tab: 'quiz', set: 'general' };
     const need = { '절차': 4, '장비': 3, '수치': 2, '용어': 1 };
     Object.entries(need).forEach(([c, n]) => { const have = (q.general || []).filter(x => x.c === c).length; if (have < n) err('퀴즈 종합', `「${c}」 문항이 ${n}개 이상 필요합니다 (지금 ${have}개) — 종합 평가는 절차4·장비3·수치2·용어1 문항을 뽑습니다`) });
+    nav = { tab: 'quiz', set: 'english' };
     if ((q.english || []).length < 8) err('퀴즈 영어', `영어 문항이 8개 이상 필요합니다 (지금 ${(q.english || []).length}개)`);
-    if (![...aids.values()].some(a => a.kind === 'equipment')) err('장비', '장비가 하나 이상 있어야 합니다');
+    if (![...aids.values()].some(a => a.kind === 'equipment')) err('장비', '장비가 하나 이상 있어야 합니다', { tab: 'actors' });
     return out;
+
+    // content checks that do not block publishing: what learners see vs what the data says
+    function lintPhase(p, w, aids) {
+      const acts = p.actions || [], ph = { tab: 'phases', phase: p.id };
+      if (!acts.length && !(p.process || []).length) warn(w, '움직임도 공사 효과도 없어 화면에 아무 변화가 없습니다', { tab: 'anim', phase: p.id });
+      const movers = new Set(acts.filter(a => aids.get(a.actor) && aids.get(a.actor).kind === 'equipment').map(a => a.actor));
+      (p.equip || []).forEach(id => { const a = aids.get(id); if (a && a.kind === 'equipment' && !movers.has(id)) warn(w, `「${a.name}」이(가) 투입 장비 목록에 있지만 이 단계에서 움직임이 없습니다`, { tab: 'anim', phase: p.id }) });
+      movers.forEach(id => { if (!(p.equip || []).includes(id)) warn(w, `「${aids.get(id).name}」이(가) 움직이지만 투입 장비 목록에 없습니다 — 화면 장비 안내와 안내 페이지에 빠집니다`, ph) });
+      // equipment parked on top of each other: sample every move at all three crater sizes
+      const tracks = {};
+      ['small', 'medium', 'large'].forEach(size => {
+        const v = craterVars(size, sc.lane); const tr = {};
+        acts.forEach((a, j) => {
+          if (a.type !== 'move' || !Array.isArray(a.keys) || !movers.has(a.actor)) return;
+          try { (tr[a.actor] = tr[a.actor] || []).push(...a.keys.map(k => ({ u: k.u, x: evalExpr(k.x, v), z: evalExpr(k.z, v), j }))) } catch (e) { }
+        });
+        Object.values(tr).forEach(ks => ks.sort((a, b) => a.u - b.u)); tracks[size] = tr;
+      });
+      const at = (ks, u) => {
+        if (!ks.length || u < ks[0].u || u > ks[ks.length - 1].u) return null;
+        for (let n = 1; n < ks.length; n++) if (u <= ks[n].u) { const a = ks[n - 1], b = ks[n], t = b.u > a.u ? (u - a.u) / (b.u - a.u) : 1; return [a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.j] }
+        const l = ks[ks.length - 1]; return [l.x, l.z, l.j];
+      };
+      const SZ = { small: '소형', medium: '중형', large: '대형' }; const ids = [...movers]; const seen = new Set();
+      for (let i = 0; i < ids.length; i++) for (let k = i + 1; k < ids.length; k++) for (const size of ['small', 'medium', 'large']) {
+        const A = tracks[size][ids[i]] || [], B = tracks[size][ids[k]] || []; const pair = ids[i] + ids[k]; if (seen.has(pair)) continue;
+        for (let u = 0; u <= 1.0001; u += 0.005) {
+          const a = at(A, u), b = at(B, u); if (!a || !b) continue;
+          const dist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+          if (dist < 2.5) { seen.add(pair); warn(w, `「${aids.get(ids[i]).name}」과(와) 「${aids.get(ids[k]).name}」이(가) ${SZ[size]} 크레이터에서 겹칩니다 (시점 ${u.toFixed(2)}, 중심 거리 ${dist.toFixed(1)} m)`, { tab: 'anim', phase: p.id, act: a[2], actor: ids[i], u }); break }
+        }
+      }
+    }
   }
 
   // ---------- pretty JSON: short arrays and keyframes on one line ----------
