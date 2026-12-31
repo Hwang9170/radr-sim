@@ -204,3 +204,51 @@ test('first visit shows the screen guide once; check results jump to the problem
   await expect(page.locator('#tabs [data-tab=quiz]')).toHaveClass(/on/);
   await expect(page.locator('#list .item.on .n')).toHaveText('05');
 });
+
+test('Blender-style editing: gizmo drag moves, G/R/S switch, Delete/Ctrl+D, drop a .glb from the desktop', async ({ page }) => {
+  const errs = watchErrors(page);
+  await open(page);
+  await page.click('#tabs [data-tab=actors]');
+  await page.locator('#list .item', { hasText: '굴삭기' }).first().click();
+  const frame = page.frames().find(f => f.url().includes('/sim/'));
+  await expect.poll(() => frame.evaluate(() => RADR_EDIT.gizmoState() && RADR_EDIT.gizmoState().mode)).toBe('translate');
+  // wait until the camera has settled on the machine (the handle stops moving on screen)
+  let pt = null;
+  await expect.poll(async () => { const q = await frame.evaluate(() => RADR_EDIT.gizmoScreen('x')); const still = pt && Math.hypot(q.x - pt.x, q.y - pt.y) < 0.5; pt = q; return still }, { timeout: 30_000, intervals: [400] }).toBe(true);
+  // drag the X handle: only the parking x changes
+  const box = await page.locator('#preview').boundingBox();
+  const park = () => page.evaluate(() => window.RADR_EDITOR_DATA().actors.find(a => a.id === 'excavator').park);
+  const p0 = await park();
+  await page.mouse.move(box.x + pt.x, box.y + pt.y); await page.mouse.down();
+  await page.mouse.move(box.x + pt.x + 80, box.y + pt.y + 8, { steps: 8 }); await page.mouse.up();
+  const p1 = await park();
+  expect(Math.abs(p1.x - p0.x)).toBeGreaterThan(0.5);
+  expect(p1.z).toBe(p0.z);
+  // R: rotate ring, S: scale, G: back to move (keys outside text fields)
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('r');
+  await expect.poll(() => frame.evaluate(() => RADR_EDIT.gizmoState().mode)).toBe('rotate');
+  await expect(page.locator('#gzSeg button.on')).toHaveText('회전 R');
+  await page.keyboard.press('s');
+  await expect.poll(() => frame.evaluate(() => RADR_EDIT.gizmoState().mode)).toBe('scale');
+  await page.keyboard.press('g');
+  // Ctrl+D duplicates the machine, Delete removes the copy again (dialog accepted)
+  const n0 = await page.evaluate(() => window.RADR_EDITOR_DATA().actors.length);
+  await page.keyboard.press('Control+d');
+  await expect.poll(() => page.evaluate(() => window.RADR_EDITOR_DATA().actors.length)).toBe(n0 + 1);
+  page.removeAllListeners('dialog'); page.on('dialog', d => d.accept());
+  await page.keyboard.press('Delete');
+  await expect.poll(() => page.evaluate(() => window.RADR_EDITOR_DATA().actors.length)).toBe(n0);
+  // drop a (tiny) .glb onto the preview: a new machine using that model
+  await frame.evaluate(() => {
+    const json = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'Body' }] });
+    const js = new TextEncoder().encode(json + ' '.repeat((4 - json.length % 4) % 4));
+    const buf = new ArrayBuffer(20 + js.length); const dv = new DataView(buf);
+    dv.setUint32(0, 0x46546C67, true); dv.setUint32(4, 2, true); dv.setUint32(8, buf.byteLength, true); dv.setUint32(12, js.length, true); dv.setUint32(16, 0x4E4F534A, true); new Uint8Array(buf, 20).set(js);
+    const dt = new DataTransfer(); dt.items.add(new File([buf], 'Real_Loader.glb', { type: 'model/gltf-binary' }));
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    for (const t of ['dragover', 'drop']) window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.width / 2, clientY: r.height * 0.6 }));
+  });
+  await expect.poll(() => page.evaluate(() => { const a = window.RADR_EDITOR_DATA().actors.at(-1); return a.model.base + ' ' + a.model.url + ' ' + a.name })).toBe('gltf models/real_loader.glb Real Loader');
+  expect(errs).toEqual([]);
+});

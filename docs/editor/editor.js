@@ -34,7 +34,7 @@ const st = {
   tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
   undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
   gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
-  nodes: {}, history: null, cmp: null, local: null, snap: store.get('radr.editor.snap', 0), dragging: false
+  nodes: {}, history: null, cmp: null, local: null, gz: store.get('radr.editor.gz', 'translate'), gzT: null, snap: store.get('radr.editor.snap', 0), dragging: false
 };
 const D = () => st.data;
 const curPhase = () => D().phases[st.phase];
@@ -80,7 +80,8 @@ $('#preview').addEventListener('load', () => {
     if (w.RADR_EDIT) {
       st.sim = w.RADR_EDIT; st.sim.panels($('#simPanels').checked); st.sim.play(false); st.sim.autoCam($('#autoCam').checked);
       st.sim.onDbl(pos => { if (st.tab === 'anim' && addMoveKey(pos)) toast('지점을 추가했습니다'); else if (st.tab === 'actors') { const ac = actorById(st.actor); if (ac && ac.park) mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.x = pos.x; A.park.z = pos.z }, true) } });
-      st.sim.onKey(e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { openFinder(); return true } return nudge(e) || rotateSel(e) });
+      st.sim.onKey(e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { openFinder(); return true } return hotkey(e) || nudge(e) || rotateSel(e) });
+      watchDrops(w);
       st.sim.onSelect(id => { if (st.tab === 'actors' || st.tab === 'anim') { st.actor = id; if (st.tab === 'actors') renderAll(); else renderList() } });
       const sz = document.querySelector('#sizeSeg .on'); if (sz && sz.dataset.s !== 'medium') st.sim.size(sz.dataset.s);
       if (st.resume) { st.sim.setTime(st.resume.t); st.resume = null } else st.sim.seek(st.phase, 0.02);
@@ -119,8 +120,76 @@ function refreshOverlay() {
     const ac = actorById(st.actor);
     if (ac && ac.kind === 'equipment' && ac.park) { H.push({ id: 'park', x: ac.park.x, z: ac.park.z, label: '대기 위치', sel: true }); cb = onParkDrag }
   }
-  st.sim.handles(H, cb, { snap: st.snap });
+  const t = gizmoTarget(); st.gzT = t;
+  const shown = t && t.kind !== 'scale' ? H.filter(q => !(t.kind === 'park' && q.id === 'park') && !(t.kind === 'key' && Array.isArray(q.id) && q.id.includes(st.key))) : H;
+  st.sim.handles(shown, cb, { snap: st.snap });
+  if (st.sim.gizmo) st.sim.gizmo(t ? { x: t.x, z: t.z, y: t.y, a: t.a, scale: t.scale, mode: t.mode, snap: st.snap } : null, onGizmo);
+  updateGzBar();
 }
+// ---------------------------------------------------------------- gizmo, Blender style: G move · R rotate · S scale
+// what the gizmo can edit: an equipment's parking spot (move/turn) and size, any model's size, or the selected route point (move/turn)
+function gizmoTarget() {
+  if (st.gz === 'off' || !st.sim) return null;
+  const want = st.gz;
+  if (st.tab === 'anim') {
+    const p = curPhase(); const a = p && st.act !== null && st.act !== 'new' ? p.actions[st.act] : null;
+    if (!a || a.type !== 'move' || st.key === null || !a.keys[st.key]) return null;
+    const k = a.keys[st.key]; let x, z, y = 0; try { x = C.evalExpr(k.x, vars()); z = C.evalExpr(k.z, vars()); if (k.y !== undefined && k.y !== '') y = C.evalExpr(k.y, vars()) } catch (e) { return null }
+    return { kind: 'key', modes: ['translate', 'rotate'], mode: want === 'rotate' ? 'rotate' : 'translate', x, z, y, a: k.a ?? 0 };
+  }
+  if (st.tab === 'actors') {
+    const ac = actorById(st.actor); if (!ac) return null;
+    const canScale = ac.model && ac.model.base !== 'person';
+    if (ac.kind === 'equipment' && ac.park) return { kind: 'park', id: ac.id, modes: ['translate', 'rotate', 'scale'], mode: want, x: ac.park.x, z: ac.park.z, a: ac.park.a ?? 90, scale: ac.model.scale ?? 1 };
+    const pose = st.sim.actorPose && st.sim.actorPose(ac.id);
+    if (canScale && pose && pose.visible) return { kind: 'scale', id: ac.id, modes: ['scale'], mode: 'scale', x: pose.x, z: pose.z, a: pose.heading / Math.PI * 180, scale: ac.model.scale ?? 1 };
+  }
+  return null;
+}
+function onGizmo(v, phase) {
+  const t = st.gzT; if (!t) return;
+  if (phase === 'start') { st.dragging = true; return }
+  const A = d => d.actors.find(x => x.id === t.id);
+  // a new size rebuilds the model in the preview, so it is applied once on release
+  if (t.mode === 'scale') { if (phase === 'end') mut(d => { A(d).model.scale = r3(Math.min(5, Math.max(0.2, v.scale))) }, true) }
+  else mut(d => {
+    if (t.kind === 'park') { const P = A(d).park; if (t.mode === 'translate') { P.x = r3(v.x); P.z = r3(v.z) } else P.a = v.a }
+    else if (t.kind === 'key') { const K = d.phases[st.phase].actions[st.act].keys[st.key]; if (t.mode === 'translate') { K.x = fmtPos(v.x); K.z = fmtPos(v.z) } else K.a = v.a }
+  });
+  if (phase === 'end') { st.dragging = false; renderInspector(); renderTimeline(); refreshOverlay() }
+}
+const GZ_NAME = { translate: '이동', rotate: '회전', scale: '크기' };
+function setGz(mode) {
+  const t = gizmoTarget(); st.gz = mode; store.set('radr.editor.gz', mode);
+  if (t && mode !== 'off' && !t.modes.includes(mode)) toast(`이 대상은 ${t.modes.map(m => GZ_NAME[m]).join('·')}만 바꿀 수 있습니다`);
+  refreshOverlay();
+}
+function updateGzBar() {
+  const t = st.gzT; document.querySelectorAll('#gzSeg button').forEach(b => { const m = b.dataset.m; b.classList.toggle('on', m === st.gz); b.disabled = m !== 'off' && !!t && !t.modes.includes(m) });
+}
+document.querySelectorAll('#gzSeg button').forEach(b => b.onclick = () => setGz(b.dataset.m));
+// Blender-style keys (outside text fields): G R S switch the gizmo, Delete removes, Ctrl+D duplicates, F frames the selection
+function hotkey(e) {
+  const k = (e.key || '').toLowerCase();
+  if (e.ctrlKey || e.metaKey) { if (k === 'd') { duplicateSel(); return true } return false }
+  if (e.altKey || e.shiftKey) return false;
+  if (k === 'g' || k === 'r' || k === 's') { setGz({ g: 'translate', r: 'rotate', s: 'scale' }[k]); return true }
+  if (k === 'delete') { deleteSel(); return true }
+  if (k === 'f') { const id = st.actor || (st.act !== null && curPhase() && curPhase().actions[st.act] ? curPhase().actions[st.act].actor : null); if (id && st.sim) st.sim.focus(id); return !!id }
+  return false;
+}
+function deleteSel() {
+  if (st.tab === 'anim') {
+    const p = curPhase(); const a = p && st.act !== null && st.act !== 'new' ? p.actions[st.act] : null;
+    if (a && a.type === 'move' && st.key !== null && a.keys.length > 2) { mut(d => d.phases[st.phase].actions[st.act].keys.splice(st.key, 1), true); st.key = Math.max(0, st.key - 1); renderAll(); toast('지점을 지웠습니다 (Ctrl+Z로 되돌리기)'); return }
+    if (st.act !== null || st.proc !== null) { delSelected(); toast('지웠습니다 (Ctrl+Z로 되돌리기)') }
+  } else if (st.tab === 'actors' && st.actor) delActor();
+}
+function duplicateSel() {
+  if (st.tab === 'anim' && st.act !== null && st.act !== 'new') { dupAction(); toast('액션을 복제했습니다') }
+  else if (st.tab === 'actors' && st.actor) { dupActor(); toast('복제했습니다') }
+}
+function dupActor() { const a = actorById(st.actor); if (!a) return; const c = clone(a); const ids = new Set(D().actors.map(x => x.id)); c.id = uniqueId(a.id + '_copy', ids); c.name = a.name + ' (복사본)'; if (c.park) c.park.x += 9; mut(d => d.actors.push(c), true); st.actor = c.id; renderAll() }
 // dragging a handle in the preview (route key or parking spot)
 function onKeyDrag(ids, x, z, phase) {
   if (phase === 'start') { st.dragging = true; if (!ids.includes(st.key)) st.key = ids[0]; return }
@@ -682,7 +751,7 @@ function inspActor(I) {
   if (a.kind === 'person') I.append(h('div', { class: 'note' }, '사람은 「애니메이션」 탭에서 이동 경로를 넣은 구간에만 나타납니다. 수신호·도구 들기 같은 자세는 「자세」 액션으로 지정합니다.'));
   I.append(h('h3', {}, '관리'), h('div', { class: 'btns' },
     h('button', { onclick: () => { st.tab = 'anim'; if (usedIn.length) st.phase = usedIn[0][0]; renderAll() } }, '애니메이션 편집 →'),
-    h('button', { onclick: () => { const c = clone(a); const ids = new Set(D().actors.map(x => x.id)); c.id = uniqueId(a.id + '_copy', ids); c.name = a.name + ' (복사본)'; if (c.park) c.park.x += 9; mut(d => d.actors.push(c), true); st.actor = c.id; renderAll() } }, '복제'),
+    h('button', { title: 'Ctrl+D', onclick: dupActor }, '복제'),
     h('button', { class: 'danger', onclick: delActor }, '삭제')),
     field('ID (영문, 고급)', txt(() => a.id, () => { }, { mono: true, change: v => renameActor(a.id, v.trim()) }), '바꾸면 애니메이션·투입 장비 연결도 함께 바뀝니다.'));
 }
@@ -710,16 +779,48 @@ const IDB = { db: null,
 };
 const pending = {}; // path -> ArrayBuffer of model files not yet on GitHub
 async function restorePending() { try { const all = await IDB.all(); for (const [k, v] of Object.entries(all)) { pending[k] = v; window.RADR_EDITOR_BLOBS[k] = URL.createObjectURL(new Blob([v])) } } catch (e) { console.warn(e) } }
-$('#fileModel').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; const a = actorById(st.actor); if (!f || !a) return;
-  if (f.size > 25 * 1024 * 1024) { toast('파일이 25MB보다 큽니다. 웹에서 빨리 열리도록 모델을 가볍게(폴리곤·텍스처 축소) 만든 뒤 올리세요.', true); return }
-  if (/\.gltf$/i.test(f.name)) { toast('텍스처가 따로 있는 .gltf 대신, 한 파일로 묶인 .glb로 내보내서 올려 주세요.', true); return }
+async function storeModel(f) {
+  if (f.size > 25 * 1024 * 1024) { toast('파일이 25MB보다 큽니다. 웹에서 빨리 열리도록 모델을 가볍게(폴리곤·텍스처 축소) 만든 뒤 올리세요.', true); return null }
+  if (/\.gltf$/i.test(f.name)) { toast('텍스처가 따로 있는 .gltf 대신, 한 파일로 묶인 .glb로 내보내서 올려 주세요. (블렌더: 파일 → 내보내기 → glTF 2.0 → 형식 「glTF Binary (.glb)」)', true); return null }
   const buf = await f.arrayBuffer(); const safe = f.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-'); const path = 'models/' + safe;
   pending[path] = buf; window.RADR_EDITOR_BLOBS[path] = URL.createObjectURL(new Blob([buf])); IDB.put(path, buf).catch(() => { });
   await listNodes(path);
+  return path;
+}
+$('#fileModel').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; const a = actorById(st.actor); if (!f || !a) return;
+  const path = await storeModel(f); if (!path) return;
   mut(d => { const A = d.actors.find(x => x.id === a.id); A.model.base = 'gltf'; A.model.url = path }, true);
-  toast(`「${f.name}」을(를) 불러왔습니다. 「사이트에 반영」 때 함께 올라갑니다.`);
+  toast(`「${f.name}」을(를) 불러왔습니다. 「${PUB()}」 때 함께 올라갑니다.`);
 });
+// drag files from the desktop: a .glb becomes a new machine where it is dropped, a .json scenario is loaded
+function watchDrops(win) {
+  if (win.__radrDrops) return; win.__radrDrops = true;
+  const isFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  win.addEventListener('dragover', e => { if (!isFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; $('#dropHint').hidden = false });
+  win.addEventListener('dragleave', e => { if (!e.relatedTarget) $('#dropHint').hidden = true });
+  win.addEventListener('drop', e => {
+    if (!isFiles(e)) return; e.preventDefault(); $('#dropHint').hidden = true;
+    const inFrame = win !== window; const pos = inFrame && st.sim ? st.sim.screenToGround(e.clientX, e.clientY) : null;
+    dropFiles([...e.dataTransfer.files], pos);
+  });
+}
+async function dropFiles(files, pos) {
+  for (const f of files) {
+    if (/\.(glb|gltf)$/i.test(f.name)) {
+      const path = await storeModel(f); if (!path) continue;
+      const name = f.name.replace(/\.(glb|gltf)$/i, '').replace(/[_-]+/g, ' ').trim() || '3D 모델';
+      mut(d => { const a = newActorObj('equipment', 'gltf', d); a.model.url = path; a.name = a.short = name; d.actors.push(a) }, true);
+      const id = D().actors.at(-1).id;
+      if (pos) dropAt({ actor: id }, pos); else { st.tab = 'actors'; st.actor = id; renderAll() }
+      toast(`「${f.name}」을(를) 장비로 추가했습니다. 「장비·인력」 탭에서 붐·버킷을 연결하고, G·R·S로 위치·방향·크기를 맞추세요.`);
+    } else if (/\.json$/i.test(f.name)) {
+      if (!confirm(`「${f.name}」 시나리오 파일을 불러올까요? 지금 편집 중인 내용은 되돌리기로 복구할 수 있습니다.`)) continue;
+      try { const d = JSON.parse(await f.text()); if (!d.phases || !d.actors) throw new Error('RADR 시나리오 파일이 아닙니다'); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); renderAll(); toast('시나리오 파일을 불러왔습니다') } catch (er) { toast('불러오지 못했습니다: ' + er.message, true) }
+    } else toast(`「${f.name}」: .glb(3D 모델) 또는 .json(시나리오)만 놓을 수 있습니다`, true);
+  }
+}
+watchDrops(window);
 function listNodes(url) {
   return new Promise(res => {
     if (!window.THREE || !THREE.GLTFLoader) return res([]);
@@ -1292,6 +1393,9 @@ function inspHelp(I) {
       h('li', {}, '바닥 더블클릭: 지금 시점에 지점 추가 · 방향키: 선택한 점 0.1 m (Shift 1 m, Alt 0.01 m)'),
       h('li', {}, '「0.5 m 격자」를 켜면 끌 때 반듯하게 맞춰짐'),
       h('li', {}, '[ ] 키: 선택한 지점의 정지 방향 · 대기 위치 방향을 15°씩 회전'),
+      h('li', {}, '블렌더처럼: 장비나 지점을 고르면 기즈모(화살표·고리)가 나타납니다. G 이동 · R 회전 · S 크기, 화살표/고리를 끌어 조정 (「0.5 m 격자」를 켜면 0.5 m · 15° 단위)'),
+      h('li', {}, 'Delete 지우기 · Ctrl+D 복제 · F 선택한 장비로 카메라 이동'),
+      h('li', {}, '바탕화면의 .glb 3D 모델 파일을 미리보기에 끌어 놓으면 그 자리에 장비로 추가, .json 시나리오 파일은 불러오기'),
       h('li', {}, '「경로 자동 만들기」: 왕복 패스·사각형 둘레·두 지점 왕복·대기를 한 번에'),
       h('li', {}, '「이 단계 반복」을 켜고 재생하면 고르는 단계만 계속 돌려 봄'),
       h('li', {}, '타임라인의 ◆를 좌우로 끌기: 키 시점 조정'),
@@ -1308,7 +1412,7 @@ function inspHelp(I) {
     h('h3', {}, '빠른 찾기'), h('p', {}, h('kbd', {}, 'Ctrl+K'), ' 또는 ', h('kbd', {}, '/'), '를 누르고 단어를 치면 단계·장비·동작·퀴즈 문항을 찾아 바로 이동합니다. 예: 「굴삭기 되메우기」, 「다짐」, 「덤프」.'),
     h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 반영 전 「저장·배포」 왼쪽에 사이트 버전과 달라진 항목이 모두 나오며, 누르면 그 항목으로 이동합니다. 잘못 반영했다면 「변경 기록」에서 「비교」로 차이를 확인하고, 이전 버전을 「불러오기」 한 뒤 다시 반영하면 됩니다.'),
     h('h3', {}, '액션 복사'), h('p', {}, '「애니메이션」에서 액션을 고르고 「복사」(또는 장비 이름 옆 「모두 복사」) → 다른 단계를 고르고 「붙여넣기」. 같은 동작을 여러 단계에 쓸 때 편합니다.'),
-    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 · ', h('kbd', {}, '←↑↓→'), ' 지점 이동 · ', h('kbd', {}, '[ ]'), ' 방향 회전 · ', h('kbd', {}, 'Ctrl+K'), ' 찾기 (입력 칸 밖에서)')));
+    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 · ', h('kbd', {}, '←↑↓→'), ' 지점 이동 · ', h('kbd', {}, '[ ]'), ' 방향 회전 · ', h('kbd', {}, 'G'), h('kbd', {}, 'R'), h('kbd', {}, 'S'), ' 이동·회전·크기 · ', h('kbd', {}, 'Delete'), ' 지우기 · ', h('kbd', {}, 'Ctrl+D'), ' 복제 · ', h('kbd', {}, 'F'), ' 카메라 · ', h('kbd', {}, 'Ctrl+K'), ' 찾기 (입력 칸 밖에서)')));
 }
 
 // ================================================================ keyboard, boot
@@ -1320,7 +1424,7 @@ document.addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo() }
   else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
-  else if (!typing && (nudge(e) || rotateSel(e))) e.preventDefault();
+  else if (!typing && (hotkey(e) || nudge(e) || rotateSel(e))) e.preventDefault();
   else if (e.key === 'Escape' && !$('#pickBanner').hidden) $('#pickCancel').click();
   else if (e.key === 'Escape' && tourStep >= 0) tour(-1);
 });

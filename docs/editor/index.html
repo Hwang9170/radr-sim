@@ -154,6 +154,9 @@ summary{cursor:pointer;color:var(--cyan);font-size:13px}
 #tourCard b{color:var(--accent);font-size:14px}
 #tourCard p{margin:6px 0 12px;font-size:13px;line-height:1.6}
 #tourCard .row>*{flex:0 0 auto}#tourCard button{white-space:nowrap}
+#dropHint{position:absolute;inset:8px;z-index:20;border:2px dashed var(--accent);border-radius:10px;background:rgba(13,19,23,.55);display:grid;place-items:center;pointer-events:none;text-align:center}
+#dropHint b{display:block;font-size:18px;color:var(--accent)}#dropHint span{font-size:13px;color:var(--fg)}
+#gzSeg button:disabled{opacity:.35;cursor:not-allowed}
 kbd{font:11.5px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:0 4px}
 .palette{border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:0 0 10px;background:#111a20}
 .palette summary{color:var(--accent);font-weight:600;font-size:12.5px}
@@ -203,6 +206,7 @@ kbd{font:11.5px var(--mono);background:var(--panel2);border:1px solid var(--line
     <section id="center">
       <div id="frameWrap">
         <iframe id="preview" title="시뮬레이터 미리보기"></iframe>
+        <div id="dropHint" hidden><div><b>여기에 놓기</b><span>.glb 3D 모델 → 이 자리에 장비로 추가 · .json → 시나리오 불러오기</span></div></div>
         <div id="pickBanner" hidden><span>미리보기 화면에서 위치를 클릭하세요</span><button id="pickCancel" class="sm">취소</button></div>
       </div>
       <div id="tl">
@@ -213,6 +217,7 @@ kbd{font:11.5px var(--mono);background:var(--panel2);border:1px solid var(--line
         </div>
         <div id="tlRow2" class="row" style="justify-content:space-between;flex-wrap:wrap">
           <span class="seg-ctl" id="sizeSeg"><button data-s="small">소형 크레이터</button><button data-s="medium" class="on">중형</button><button data-s="large">대형</button></span>
+          <span class="seg-ctl" id="gzSeg" title="블렌더처럼: 고른 장비·지점에 기즈모를 띄워 끌어서 조정"><button data-m="translate" title="이동 (G)">이동 G</button><button data-m="rotate" title="회전 (R)">회전 R</button><button data-m="scale" title="크기 (S)">크기 S</button><button data-m="off" title="기즈모 끄기">끄기</button></span>
           <span class="seg-ctl" id="speedSeg"><button data-v="0.25">0.25×</button><button data-v="0.5">0.5×</button><button data-v="1" class="on">1×</button><button data-v="2">2×</button></span>
           <span class="row fix" style="gap:6px"><label class="chk"><input type="checkbox" id="simPanels"> 시뮬레이터 패널</label><label class="chk" title="재생하면 고른 단계만 반복합니다"><input type="checkbox" id="loopPh"> 이 단계 반복</label><label class="chk" title="끌어 옮길 때 0.5 m 격자에 맞춥니다"><input type="checkbox" id="snap"> 0.5 m 격자</label><label class="chk"><input type="checkbox" id="autoCam" checked> 자동 카메라</label></span>
         </div>
