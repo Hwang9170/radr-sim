@@ -34,3 +34,25 @@ test('diff: phases, actors, animation and quiz changes are described', () => {
   expect(anim.nav).toMatchObject({ tab: 'anim', phase: base.phases[3].id, actor: base.phases[3].actions[0].actor });
   expect(C.diffSummary(d)).toMatch(/공정 순서 변경.*단계 3곳.*장비·인력 1개.*퀴즈 2문항 수정/);
 });
+
+test('validate: content checks warn with a place to jump to', () => {
+  expect(C.validate(base)).toEqual([]);
+  const b = copy();
+  const ex = b.phases.find(p => p.id === 'excavate');
+  ex.equip = ['excavator'];                                        // dump truck moves but is not listed
+  const dump = ex.actions.find(a => a.actor === 'dump' && a.type === 'move');
+  const exc = ex.actions.find(a => a.actor === 'excavator' && a.type === 'move');
+  dump.keys.forEach(k => { k.x = exc.keys[1].x; k.z = exc.keys[1].z }); // parked on top of the excavator
+  b.phases.find(p => p.id === 'concrete').equip.push('roller');    // listed but never moves
+  const is = C.validate(b);
+  expect(is.every(x => x.level === 'warn')).toBe(true);
+  const find = re => is.find(x => re.test(x.msg));
+  expect(find(/덤프트럭.*투입 장비 목록에 없습니다/).nav).toMatchObject({ tab: 'phases', phase: 'excavate' });
+  const hit = find(/겹칩니다/);
+  expect(hit.nav).toMatchObject({ tab: 'anim', phase: 'excavate' });
+  expect(typeof hit.nav.u).toBe('number');
+  expect(find(/진동롤러.*움직임이 없습니다/)).toBeTruthy();
+  // errors carry a target too
+  const c = copy(); c.quiz.general[2].o[1] = '';
+  expect(C.validate(c).find(x => x.level === 'error').nav).toEqual({ tab: 'quiz', set: 'general', quiz: 2 });
+});
