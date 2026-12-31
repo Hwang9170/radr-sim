@@ -239,6 +239,8 @@ test('Blender-style editing: gizmo drag moves, G/R/S switch, Delete/Ctrl+D, drop
   page.removeAllListeners('dialog'); page.on('dialog', d => d.accept());
   await page.keyboard.press('Delete');
   await expect.poll(() => page.evaluate(() => window.RADR_EDITOR_DATA().actors.length)).toBe(n0);
+  // adding/removing a machine reloads the preview: wait until it is ready again
+  await page.waitForFunction(() => { const f = document.getElementById('preview'); return f.contentWindow.RADR_EDIT && f.contentWindow.document.querySelector('canvas') && !f.contentWindow.document.getElementById('loading') }, null, { timeout: 60_000 });
   // drop a (tiny) .glb onto the preview: a new machine using that model
   await frame.evaluate(() => {
     const json = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'Body' }] });
