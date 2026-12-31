@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>평가 결과 · RADR 교관용</title>
+<meta name="description" content="독립망 교육장에서 교육생이 제출한 평가 결과를 모아 보는 교관용 화면">
+<link rel="stylesheet" href="../vendor/fonts/fonts.css">
+<style>
+:root{--bg:#0d1317;--panel:#141c21;--panel2:#1b252c;--line:#2a3740;--fg:#e3e9ec;--muted:#8fa0aa;--accent:#f0b429;--accent-ink:#1a1405;--cyan:#5cc8e0;--ok:#62c98f;--bad:#e8705e;
+  --sans:'IBM Plex Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;--mono:'IBM Plex Mono',Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans)}
+[hidden]{display:none!important}
+button,select,input{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:6px 11px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+button.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button.danger{color:var(--bad)}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:16px;margin:0 6px 0 0}header h1 b{color:var(--accent)}
+#status{color:var(--muted);font-size:12.5px}
+.sp{flex:1}
+main{max-width:1280px;margin:0 auto;padding:16px 18px 40px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.filters label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+.card span{display:block;color:var(--muted);font-size:12.5px}.card b{font:600 24px var(--mono)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-items:start}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+.box h2{font-size:14px;margin:0 0 10px}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px;position:sticky;top:0;background:var(--panel)}
+td.num,th.num{text-align:right;font-family:var(--mono)}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tbody tr.on{background:rgba(240,180,41,.12)}
+.g{display:inline-grid;place-items:center;width:24px;height:22px;border-radius:4px;font:600 12px var(--mono);background:var(--panel2)}
+.g.S,.g.A{color:var(--ok)}.g.B{color:var(--cyan)}.g.C{color:var(--accent)}.g.F{color:var(--bad)}
+.pass{color:var(--ok)}.fail{color:var(--bad)}
+.bar{display:grid;grid-template-columns:64px minmax(0,1fr) 46px;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+.bar i{display:block;height:10px;border-radius:5px;background:var(--panel2);overflow:hidden}.bar i b{display:block;height:100%;background:var(--cyan)}
+.bar em{font-style:normal;font-family:var(--mono);text-align:right;color:var(--muted)}
+.miss{list-style:none;padding:0;margin:0;font-size:13px}
+.miss li{padding:7px 0;border-bottom:1px solid var(--line)}.miss li:last-child{border:0}
+.miss .c{font-size:11.5px;color:var(--muted)}.miss .n{float:right;font-family:var(--mono);color:var(--bad)}
+.detail{margin-top:14px}
+.detail .w{padding:8px 10px;border-left:3px solid var(--bad);background:rgba(232,112,94,.06);margin:6px 0;border-radius:0 5px 5px 0;font-size:13px}
+.detail .w .a{color:var(--ok)}.detail .w .y{color:var(--bad)}
+.empty{color:var(--muted);text-align:center;padding:30px 10px}
+.note{background:rgba(92,200,224,.08);border:1px solid rgba(92,200,224,.3);border-radius:8px;padding:14px 16px;margin:20px 0}
+.note.bad{background:rgba(232,112,94,.08);border-color:rgba(232,112,94,.4)}
+.muted{color:var(--muted)}
+@media (max-width:1000px){.grid{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media print{
+  :root{--bg:#fff;--panel:#fff;--panel2:#f2f2f2;--line:#ccc;--fg:#111;--muted:#555}
+  header button,header select,.filters,#auto{display:none!important}
+  .grid{grid-template-columns:minmax(0,1fr)}tbody tr{cursor:default}th{position:static}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1><b>RADR</b> 평가 결과 · 교관용</h1>
+  <span id="status">불러오는 중…</span>
+  <span class="sp"></span>
+  <label class="muted" id="auto" style="font-size:13px"><input type="checkbox" id="autoOn" checked> 자동 새로고침</label>
+  <button id="bReload">새로고침</button>
+  <button id="bCsv">엑셀(CSV) 내려받기</button>
+  <button id="bPrint">인쇄</button>
+  <button class="danger" id="bArchive" title="지금까지의 결과를 보관 파일로 옮기고 빈 목록으로 시작">새 차수 시작</button>
+</header>
+<main>
+  <div id="msg" hidden></div>
+  <div id="app" hidden>
+    <div class="filters">
+      <label>기간 <select id="fDays"><option value="1">오늘</option><option value="7">최근 7일</option><option value="0" selected>전체</option></select></label>
+      <label>평가 <select id="fSet"><option value="">전체</option><option value="general">종합 평가</option><option value="english">영어 용어 퀴즈</option><option value="find">장비 찾기 (3D)</option></select></label>
+      <label>이름 <input id="fName" placeholder="검색" size="12"></label>
+      <label><input type="checkbox" id="fBest"> 사람별 최고 점수만</label>
+    </div>
+    <div class="cards">
+      <div class="card"><span>제출</span><b id="cN">0</b></div>
+      <div class="card"><span>응시자</span><b id="cP">0</b></div>
+      <div class="card"><span>평균 정답률</span><b id="cA">–</b></div>
+      <div class="card"><span>합격률 (70% 이상)</span><b id="cPass">–</b></div>
+      <div class="card"><span>평균 소요</span><b id="cT">–</b></div>
+    </div>
+    <div class="grid">
+      <div class="box">
+        <h2>제출 목록 <span class="muted" style="font-weight:400;font-size:12px">· 줄을 누르면 틀린 문항이 보입니다</span></h2>
+        <div class="tw"><table>
+          <thead><tr><th>제출 시각</th><th>이름</th><th>평가</th><th class="num">점수</th><th class="num">정답률</th><th>등급</th><th>결과</th><th class="num">소요</th><th class="num">틀림</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+        <div id="detail" class="detail" hidden></div>
+      </div>
+      <div>
+        <div class="box"><h2>분류별 정답률</h2><div id="cats"></div></div>
+        <div class="box" style="margin-top:16px"><h2>많이 틀린 문항</h2><ul class="miss" id="miss"></ul>
+          <p class="muted" style="font-size:12px;margin:8px 0 0">교육 시간에 다시 짚어 줄 내용입니다. 문항을 고치려면 유지보수 도구의 「퀴즈」 탭을 쓰세요.</p></div>
+      </div>
+    </div>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e };
+const SETS = { general: '종합 평가', english: '영어 용어 퀴즈', find: '장비 찾기 (3D)' };
+const pad = n => String(n).padStart(2, '0');
+const when = iso => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}` };
+const mmss = s => s === undefined || s === null || isNaN(s) ? '–' : `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}`;
+let ALL = [], VIEW = [], selKey = null, server = null;
+
+function message(html, bad) { const m = $('#msg'); m.hidden = false; m.className = 'note' + (bad ? ' bad' : ''); m.innerHTML = html; $('#app').hidden = true }
+async function load(quiet) {
+  try {
+    const r = await fetch('../api/results', { cache: 'no-store' });
+    if (r.status === 403) { message('<b>평가 결과는 서버(교관) PC에서만 볼 수 있습니다.</b><br>교육생 개인정보 보호를 위해 다른 PC에서는 열람할 수 없습니다. 서버 PC의 브라우저에서 <code>http://localhost:8080/results/</code> 를 여세요.', true); return }
+    if (!r.ok) throw new Error(r.status);
+    ALL = await r.json(); $('#msg').hidden = true; $('#app').hidden = false;
+    $('#status').textContent = `${server.host || '서버'} · ${new Date().toLocaleTimeString('ko-KR')} 기준 · 전체 ${ALL.length}건`;
+    render();
+  } catch (e) { if (!quiet) message('결과를 불러오지 못했습니다: ' + e.message, true) }
+}
+function filtered() {
+  const days = +$('#fDays').value, set = $('#fSet').value, q = $('#fName').value.trim().toLowerCase();
+  const since = days ? (() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1)); return d.getTime() })() : 0;
+  let v = ALL.filter(x => (!since || new Date(x.received).getTime() >= since) && (!set || x.set === set) && (!q || String(x.name).toLowerCase().includes(q)));
+  if ($('#fBest').checked) { const best = new Map(); v.forEach(x => { const k = x.name + '|' + x.set; const b = best.get(k); if (!b || x.score > b.score) best.set(k, x) }); v = [...best.values()] }
+  return v.sort((a, b) => b.received.localeCompare(a.received));
+}
+function render() {
+  VIEW = filtered();
+  const n = VIEW.length, people = new Set(VIEW.map(x => x.name)).size;
+  const avg = f => n ? VIEW.reduce((t, x) => t + (+f(x) || 0), 0) / n : NaN;
+  $('#cN').textContent = n; $('#cP').textContent = people;
+  $('#cA').textContent = n ? Math.round(avg(x => x.acc)) + '%' : '–';
+  $('#cPass').textContent = n ? Math.round(VIEW.filter(x => x.pass).length / n * 100) + '%' : '–';
+  $('#cT').textContent = n ? mmss(avg(x => x.secs)) : '–';
+  const tb = $('#rows'); tb.innerHTML = '';
+  if (!n) { const tr = el('tr'); const td = el('td', 'empty', ALL.length ? '조건에 맞는 결과가 없습니다' : '아직 제출된 결과가 없습니다. 교육생이 평가를 마치고 「제출」을 누르면 여기에 나타납니다.'); td.colSpan = 9; tr.append(td); tb.append(tr) }
+  VIEW.forEach(x => {
+    const key = x.received + x.name; const tr = el('tr', key === selKey ? 'on' : '');
+    const g = el('span', 'g ' + x.grade, x.grade);
+    [when(x.received), x.name, SETS[x.set] || x.setName || x.set].forEach(t => tr.append(el('td', '', t)));
+    tr.append(el('td', 'num', x.score), el('td', 'num', x.acc + '%'));
+    const tg = el('td'); tg.append(g); tr.append(tg);
+    tr.append(el('td', x.pass ? 'pass' : 'fail', x.pass ? '합격' : '재교육'), el('td', 'num', mmss(x.secs)), el('td', 'num', (x.wrong || []).length));
+    tr.onclick = () => { selKey = selKey === key ? null : key; render() };
+    tb.append(tr);
+  });
+  showDetail(VIEW.find(x => x.received + x.name === selKey));
+  // category accuracy over all answers in view
+  const cats = {}; VIEW.forEach(x => Object.entries(x.cats || {}).forEach(([c, [ok, tot]]) => { const s = cats[c] || (cats[c] = [0, 0]); s[0] += ok; s[1] += tot }));
+  const cb = $('#cats'); cb.innerHTML = '';
+  const order = ['절차', '장비', '수치', '용어', '영어', '3D 식별'];
+  Object.keys(cats).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99).forEach(c => {
+    const [ok, tot] = cats[c]; const p = tot ? ok / tot : 0; const row = el('div', 'bar'); const i = el('i'); const b = el('b'); b.style.width = (p * 100) + '%';
+    if (p < 0.6) b.style.background = 'var(--bad)'; else if (p < 0.8) b.style.background = 'var(--accent)';
+    i.append(b); row.append(el('span', '', c), i, el('em', '', Math.round(p * 100) + '%')); row.title = `${ok}/${tot} 정답`; cb.append(row);
+  });
+  if (!Object.keys(cats).length) cb.append(el('div', 'muted', '–'));
+  // most missed questions (wrong count / times asked)
+  const asked = {}, missed = {};
+  VIEW.forEach(x => { (x.answers || []).forEach(a => { asked[a.q] = (asked[a.q] || 0) + 1; if (!a.ok) missed[a.q] = missed[a.q] || { c: a.c, n: 0 } }); (x.wrong || []).forEach(w => { const m = missed[w.q] || (missed[w.q] = { c: w.c, n: 0 }); m.n++; m.ans = w.ans }) });
+  const ml = $('#miss'); ml.innerHTML = '';
+  Object.entries(missed).filter(([, m]) => m.n).sort((a, b) => b[1].n - a[1].n).slice(0, 8).forEach(([q, m]) => {
+    const li = el('li'); li.append(el('span', 'n', `${m.n}/${asked[q] || m.n}`), el('div', 'c', m.c || ''), el('div', '', q)); if (m.ans) li.append(el('div', 'c', '정답: ' + m.ans)); ml.append(li);
+  });
+  if (!ml.children.length) ml.append(el('li', 'muted', '–'));
+}
+function showDetail(x) {
+  const d = $('#detail'); d.innerHTML = ''; d.hidden = !x; if (!x) return;
+  d.append(el('h2', '', `${x.name} · ${SETS[x.set] || x.setName} · ${x.score}점 (${x.correct}/${x.total})`));
+  d.append(el('div', 'muted', `제출 ${new Date(x.received).toLocaleString('ko-KR')} · 레벨 ${x.level ?? '–'} · 학습 단계 ${x.learned ?? '–'}/${x.phases ?? '–'} · 최고 연속 ${x.maxStreak ?? '–'} · PC ${x.ip || '–'}`));
+  if (!(x.wrong || []).length) d.append(el('p', 'pass', '틀린 문항이 없습니다.'));
+  (x.wrong || []).forEach(w => { const b = el('div', 'w'); b.append(el('div', 'muted', w.c || ''), el('div', '', w.q), el('div', 'y', '답: ' + w.given), el('div', 'a', '정답: ' + w.ans)); d.append(b) });
+}
+// Excel-friendly CSV (UTF-8 BOM, CRLF); cells that start like a formula are neutralised
+function csv() {
+  const cell = v => { let s = v === undefined || v === null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s };
+  const head = ['제출 시각', '이름', '평가', '점수', '정답률(%)', '맞힌 수', '문항 수', '등급', '결과', '소요(초)', '최고 연속', '레벨', '학습 단계', 'PC 주소', '틀린 문항'];
+  const rows = VIEW.map(x => [new Date(x.received).toLocaleString('ko-KR'), x.name, SETS[x.set] || x.setName, x.score, x.acc, x.correct, x.total, x.grade, x.pass ? '합격' : '재교육', x.secs, x.maxStreak, x.level, `${x.learned ?? ''}/${x.phases ?? ''}`, x.ip, (x.wrong || []).map(w => w.q).join(' / ')]);
+  const text = '﻿' + [head, ...rows].map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const d = new Date(); a.download = `RADR-평가결과-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+['#fDays', '#fSet', '#fBest'].forEach(s => $(s).addEventListener('change', render));
+$('#fName').addEventListener('input', render);
+$('#bReload').onclick = () => load();
+$('#bCsv').onclick = () => { if (!VIEW.length) { alert('내려받을 결과가 없습니다'); return } csv() };
+$('#bPrint').onclick = () => print();
+$('#bArchive').onclick = async () => {
+  if (!confirm('지금까지의 결과를 보관 파일로 옮기고 빈 목록으로 시작할까요?\n(지워지지 않습니다. 서버 폴더의 results\\ 안에 날짜별 파일로 남습니다. 먼저 「엑셀 내려받기」를 해 두면 편합니다)')) return;
+  try { const r = await fetch('../api/results/archive', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); alert(j.file ? `보관했습니다: results\\${j.file}` : '보관할 결과가 없습니다'); selKey = null; load() } catch (e) { alert('보관하지 못했습니다: ' + e.message) }
+};
+setInterval(() => { if ($('#autoOn').checked && !$('#app').hidden && !document.hidden) load(true) }, 15000);
+(async () => {
+  try { const r = await fetch('../api/local', { cache: 'no-store' }); const j = r.ok ? await r.json() : null; if (j && j.ok) server = j } catch (e) { }
+  if (!server) {
+    message('<b>이 화면은 독립망 패키지의 로컬 서버에서 씁니다.</b><br>교관 PC에서 <code>RADR-START.bat</code> 또는 <code>RADR-LAN-SHARE.bat</code> 로 서버를 켜면, 교육생이 시뮬레이터 평가를 마치고 「제출」한 결과가 여기에 모입니다.');
+    $('header .sp').nextElementSibling.hidden = true; document.querySelectorAll('header button').forEach(b => b.disabled = true); $('#status').textContent = '로컬 서버 없음'; return;
+  }
+  load();
+})();
+</script>
+</body>
+</html>
