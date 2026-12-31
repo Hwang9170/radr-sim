@@ -170,6 +170,86 @@
     return s + '\n';
   }
 
-  const api = { MODELS, KINDS, POSES, ACTIONS, EFFECTS, METERS, EASES, VARS, FUNCS, COMMON_JOINTS, jointsOf, spinsOf, showsOf, evalExpr, craterVars, validate, format };
+  // ---------- what changed between two scenarios (old a → new b), in plain words ----------
+  // Each entry: { area: 'phase'|'actor'|'quiz'|'all', kind: 'add'|'del'|'mod'|'move', where, msg, nav }
+  // nav tells the editor where to jump: { tab, phase (id), actor (id), set, quiz (index) }
+  const PH_FIELDS = { title: '제목', en: '영문 제목', real: '실제 소요 시간', dur: '재생 길이', goal: '목표', see: '안내 페이지 설명', steps: '세부 절차', meter: '계기판', equip: '투입 장비', dust: '먼지', camera: '카메라' };
+  const AC_FIELDS = { name: '이름', short: '짧은 이름', en: '영문 이름', role: '역할', specs: '제원', model: '모델·색·크기', park: '대기 위치', sound: '소리', labelH: '이름표 높이', ring: '선택 표시', tool: '도구', dust: '먼지', label: '이름표', kind: '종류' };
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  function diff(a, b) {
+    a = a || {}; b = b || {}; const out = [];
+    const push = (area, kind, where, msg, nav) => out.push({ area, kind, where, msg, nav });
+    if (!same(a.title, b.title)) push('all', 'mod', '전체', '시뮬레이터 제목', { tab: 'phases' });
+    if (!same(a.lane, b.lane)) push('all', 'mod', '전체', '활주로 설정', { tab: 'phases' });
+    const nameOf = (list, id) => { const x = (list || []).find(v => v.id === id); return x ? x.name || id : id };
+    // actors first: phase entries below refer to them by name
+    const aA = new Map((a.actors || []).map(x => [x.id, x])), bA = new Map((b.actors || []).map(x => [x.id, x]));
+    bA.forEach((x, id) => {
+      const nav = { tab: 'actors', actor: id };
+      if (!aA.has(id)) return push('actor', 'add', x.name || id, '새로 추가', nav);
+      const o = aA.get(id); const keys = [...new Set([...Object.keys(o), ...Object.keys(x)])].filter(k => k !== 'id' && !same(o[k], x[k]));
+      if (keys.length) push('actor', 'mod', x.name || id, keys.map(k => AC_FIELDS[k] || k).join(', ') + ' 수정', nav);
+    });
+    aA.forEach((x, id) => { if (!bA.has(id)) push('actor', 'del', x.name || id, '삭제', null) });
+    // phases, matched by id
+    const aP = new Map((a.phases || []).map((p, i) => [p.id, [p, i]])), bP = new Map((b.phases || []).map((p, i) => [p.id, [p, i]]));
+    const label = (p, i) => `${String(i).padStart(2, '0')} ${p.title || p.id}`;
+    const ordA = (a.phases || []).map(p => p.id).filter(id => bP.has(id)), ordB = (b.phases || []).map(p => p.id).filter(id => aP.has(id));
+    if (!same(ordA, ordB)) push('phase', 'move', '공정 순서', '단계 순서 변경', { tab: 'phases' });
+    bP.forEach(([p, i], id) => {
+      const nav = { tab: 'phases', phase: id };
+      if (!aP.has(id)) return push('phase', 'add', label(p, i), '새 단계 추가', nav);
+      const o = aP.get(id)[0];
+      const fields = Object.keys(PH_FIELDS).filter(k => !same(o[k], p[k])).map(k => PH_FIELDS[k]);
+      const extra = Object.keys(Object.assign({}, o, p)).filter(k => !(k in PH_FIELDS) && !['id', 'actions', 'process'].includes(k) && !same(o[k], p[k]));
+      if (fields.length || extra.length) push('phase', 'mod', label(p, i), [...fields, ...extra].join(', ') + ' 수정', nav);
+      if (!same(o.process, p.process)) push('phase', 'mod', label(p, i), `공사 효과 수정 (${(o.process || []).length} → ${(p.process || []).length}개)`, { tab: 'anim', phase: id });
+      // actions grouped by who does them
+      const group = list => { const m = new Map(); (list || []).forEach(x => { if (!m.has(x.actor)) m.set(x.actor, []); m.get(x.actor).push(x) }); return m };
+      const ga = group(o.actions), gb = group(p.actions);
+      [...new Set([...ga.keys(), ...gb.keys()])].forEach(who => {
+        const x = ga.get(who) || [], y = gb.get(who) || []; if (same(x, y)) return;
+        const nm = nameOf(b.actors, who) || nameOf(a.actors, who);
+        const msg = !x.length ? `${nm} 움직임 추가 (${y.length}개)` : !y.length ? `${nm} 움직임 삭제 (${x.length}개)` : x.length !== y.length ? `${nm} 움직임 ${x.length} → ${y.length}개` : `${nm} 움직임 수정`;
+        push('phase', !x.length ? 'add' : !y.length ? 'del' : 'mod', label(p, i), msg, { tab: 'anim', phase: id, actor: who });
+      });
+    });
+    aP.forEach(([p, i], id) => { if (!bP.has(id)) push('phase', 'del', label(p, i), '단계 삭제', null) });
+    // quiz: matched by question text; an add and a delete at the same position count as an edit
+    const SETS = { general: '종합 평가', english: '영어 퀴즈' };
+    Object.keys(Object.assign({}, SETS, a.quiz, b.quiz)).forEach(set => {
+      const qa = ((a.quiz || {})[set]) || [], qb = ((b.quiz || {})[set]) || []; if (same(qa, qb)) return;
+      const nmSet = SETS[set] || set; const used = new Set(); const adds = [], dels = [];
+      qb.forEach((x, i) => {
+        const j = qa.findIndex((y, k) => !used.has(k) && y.q === x.q);
+        if (j < 0) return adds.push(i); used.add(j);
+        if (!same(qa[j], x)) push('quiz', 'mod', `${nmSet} ${i + 1}번`, `「${short(x.q)}」 보기·해설 등 수정`, { tab: 'quiz', set, quiz: i });
+      });
+      qa.forEach((y, k) => { if (!used.has(k)) dels.push(k) });
+      adds.forEach(i => {
+        const k = dels.indexOf(i) >= 0 ? i : -1;
+        if (k >= 0) { dels.splice(dels.indexOf(i), 1); push('quiz', 'mod', `${nmSet} ${i + 1}번`, `질문 수정 「${short(qb[i].q)}」`, { tab: 'quiz', set, quiz: i }) }
+        else push('quiz', 'add', `${nmSet} ${i + 1}번`, `새 문항 「${short(qb[i].q)}」`, { tab: 'quiz', set, quiz: i });
+      });
+      dels.forEach(k => push('quiz', 'del', `${nmSet}`, `문항 삭제 「${short(qa[k].q)}」`, null));
+    });
+    return out;
+  }
+  function short(s) { s = String(s || '(빈 질문)'); return s.length > 28 ? s.slice(0, 27) + '…' : s }
+  // one-line summary for a change log message, e.g. "단계 2곳 · 장비 1개 · 퀴즈 3문항 수정"
+  function diffSummary(list) {
+    if (!list.length) return '';
+    const cnt = area => list.filter(x => x.area === area).length;
+    const ph = new Set(list.filter(x => x.area === 'phase' && x.kind !== 'move').map(x => x.where)).size;
+    const parts = [];
+    if (list.some(x => x.kind === 'move')) parts.push('공정 순서 변경');
+    if (ph) parts.push(`단계 ${ph}곳`);
+    if (cnt('actor')) parts.push(`장비·인력 ${cnt('actor')}개`);
+    if (cnt('quiz')) parts.push(`퀴즈 ${cnt('quiz')}문항`);
+    if (cnt('all')) parts.push('전체 설정');
+    return parts.join(' · ') + ' 수정';
+  }
+
+  const api = { MODELS, KINDS, POSES, ACTIONS, EFFECTS, METERS, EASES, VARS, FUNCS, COMMON_JOINTS, jointsOf, spinsOf, showsOf, evalExpr, craterVars, validate, format, diff, diffSummary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RADRCore = api;
 })(typeof self !== 'undefined' ? self : this);

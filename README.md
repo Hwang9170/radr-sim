@@ -43,4 +43,6 @@ cd tests && npm ci && npx playwright install chromium && npm test   # 브라우�
 cd landing && npm ci && npm run build                               # 안내 페이지 다시 빌드 → docs/
 ```
 
+안내 페이지 빌드(Vite 8)에는 Node.js 20.19 이상이 필요합니다 (CI는 Node 22).
+
 `file://`로 직접 열면 `scenario.json`을 읽을 수 없으니 반드시 위 서버로 여세요.

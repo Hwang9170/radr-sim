@@ -146,3 +146,35 @@ test('generate a zigzag route, copy it to another phase', async ({ page }) => {
   const pasted = await page.evaluate(() => window.RADR_EDITOR_DATA().phases[9].actions.filter(a => a.actor === 'roller').length);
   expect(pasted).toBe(1);
 });
+
+test('finder jumps to an item; publish tab lists what changed; timeline edge sets phase length', async ({ page }) => {
+  const errs = watchErrors(page);
+  await open(page);
+  // Ctrl+K → type → Enter jumps to the actor
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#finder')).toBeVisible();
+  await page.locator('#fIn').fill('롤러');
+  await expect(page.locator('#fRes .r').first()).toContainText('롤러');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#finder')).toBeHidden();
+  await expect(page.locator('#tabs [data-tab=actors]')).toHaveClass(/on/);
+  await expect(page.locator('#insp .f input').first()).toHaveValue(/롤러/);
+  // drag the right edge of phase 00 in the timeline: it gets longer
+  const d0 = await page.evaluate(() => window.RADR_EDITOR_DATA().phases[0].dur);
+  const hb = await page.locator('#tlTrack .seg').first().locator('.durH').boundingBox();
+  await page.mouse.move(hb.x + 3, hb.y + hb.height / 2); await page.mouse.down();
+  await page.mouse.move(hb.x + 63, hb.y + hb.height / 2, { steps: 6 }); await page.mouse.up();
+  const d1 = await page.evaluate(() => window.RADR_EDITOR_DATA().phases[0].dur);
+  expect(d1).toBeGreaterThan(d0);
+  expect(d1 * 2 % 1).toBe(0);
+  // the publish tab lists the change, prefills the message, and the entry jumps back to the phase
+  await page.click('#tabs [data-tab=deploy]');
+  const item = page.locator('#list .diff li', { hasText: '재생 길이' });
+  await expect(item).toHaveCount(1);
+  await expect(page.locator('#insp .f input').first()).toHaveValue(/단계 1곳/);
+  await item.click();
+  await expect(page.locator('#tabs [data-tab=phases]')).toHaveClass(/on/);
+  await expect(page.locator('#list .item').first()).toHaveClass(/on/);
+  expect(errs).toEqual([]);
+});
