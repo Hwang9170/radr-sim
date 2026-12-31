@@ -44,11 +44,16 @@ jobs:
             exit 1
           fi
 
-  browser:
-    name: 브라우저 테스트
+  # the browser suite runs in three parallel parts (about a third of the time); "브라우저 테스트" sums them up
+  browser-part:
+    name: 브라우저 테스트 (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     needs: scenario
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -60,13 +65,24 @@ jobs:
         working-directory: tests
       - run: npx playwright install --with-deps chromium
         working-directory: tests
-      - run: npx playwright test
+      - run: npx playwright test --shard=${{ matrix.shard }}/3
         working-directory: tests
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             tests/playwright-report
             tests/test-results
           retention-days: 14
+
+  browser:
+    name: 브라우저 테스트
+    runs-on: ubuntu-latest
+    needs: browser-part
+    if: always()
+    steps:
+      - name: 세 부분 결과 확인
+        run: |
+          echo "result: ${{ needs.browser-part.result }}"
+          [ "${{ needs.browser-part.result }}" = "success" ]
