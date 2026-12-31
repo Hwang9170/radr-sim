@@ -448,9 +448,13 @@ function Maintain() {
           <Card t="자동으로 지키는 것" items={MAINTAIN.auto} />
           <Card t="역할 나누기" items={MAINTAIN.roles} />
         </div>
+        <div className="two">
+          <Card t="독립망(오프라인)에서 쓰기" items={MAINTAIN.offline.items} />
+        </div>
         <div className="cta">
           <a className="btn pri" href={EDITOR}>유지보수 도구 열기</a>
           <a className="btn" href={`${REPO}/blob/main/MAINTENANCE.md`}>운영 매뉴얼</a>
+          <a className="btn" href={MAINTAIN.offline.url}>독립망 패키지 받기 (zip)</a>
           <a className="btn ghost" href={`${REPO}/issues/new/choose`}>오류 신고 · 내용 수정 요청</a>
         </div>
       </div>

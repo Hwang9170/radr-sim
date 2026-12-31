@@ -7,9 +7,7 @@
 <title>활주로 피해복구 훈련</title>
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <meta name="description" content="활주로 크레이터 급속 복구(RADR) 절차를 실사형 3D로 학습하고 평가하는 교육용 시뮬레이션">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../vendor/fonts/fonts.css">
 <style>
 /* Layout: full-bleed 3D field; left = mode + procedure list, right = side panel (briefing / quiz / AI), bottom = transport + timeline. Dark ops-console look. */
 [hidden]{display:none!important}
@@ -446,11 +444,11 @@ td .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:
 <div id="toasts"></div>
 <div id="modal" hidden><div id="modalBox" role="dialog" aria-modal="true"></div></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Sky.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/geometries/RoundedBoxGeometry.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="../vendor/three/three.min.js"></script>
+<script src="../vendor/three/OrbitControls.js"></script>
+<script src="../vendor/three/Sky.js"></script>
+<script src="../vendor/three/RoundedBoxGeometry.js"></script>
+<script src="../vendor/three/GLTFLoader.js"></script>
 <script src="scenario-core.js"></script>
 <script>
 // The whole simulator runs from one scenario (scenario.json, edited with ../editor/). DATA is that JSON.

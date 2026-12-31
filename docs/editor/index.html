@@ -6,9 +6,7 @@
 <title>RADR 유지보수 도구</title>
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <meta name="description" content="활주로 피해복구 시뮬레이터의 공정·장비·인력·애니메이션·퀴즈를 편집하고 사이트에 반영하는 도구">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../vendor/fonts/fonts.css">
 <style>
 :root{
   color-scheme: dark;
@@ -227,8 +225,8 @@ kbd{font:11.5px var(--mono);background:var(--panel2);border:1px solid var(--line
 <div id="finder" hidden><div class="box"><input id="fIn" placeholder="찾을 단어 — 단계 이름, 장비, 동작, 퀴즈 문장…" autocomplete="off"><div id="fRes"></div><div class="foot"><kbd>↑</kbd> <kbd>↓</kbd> 고르기 · <kbd>Enter</kbd> 이동 · <kbd>Esc</kbd> 닫기</div></div></div>
 <input type="file" id="fileImport" accept=".json,application/json" hidden>
 <input type="file" id="fileModel" accept=".glb,.gltf,model/gltf-binary" hidden>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="../vendor/three/three.min.js"></script>
+<script src="../vendor/three/GLTFLoader.js"></script>
 <script src="../sim/scenario-core.js"></script>
 <script src="editor.js"></script>
 </body>

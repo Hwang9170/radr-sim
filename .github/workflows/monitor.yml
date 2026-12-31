@@ -1,4 +1,4 @@
-# Weekly health check of the live site (CDN libraries, browser updates, Pages).
+# Weekly health check of the live site (pages, bundled libraries, offline package, browser updates).
 # On failure it opens (or comments on) one GitHub issue labelled "운영 점검".
 name: 사이트 정기 점검
 
@@ -19,14 +19,13 @@ jobs:
       BASE_URL: https://hwang9170.github.io/radr-sim/
     steps:
       - uses: actions/checkout@v7
-      - name: 페이지와 외부 라이브러리 응답 확인
+      - name: 페이지·라이브러리·글꼴·독립망 패키지 응답 확인
         run: |
           set -e
           for u in "${BASE_URL}" "${BASE_URL}sim/" "${BASE_URL}sim/scenario.json" "${BASE_URL}editor/" \
-                   https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js \
-                   https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js \
-                   https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$u"); echo "$code $u"; [ "$code" = 200 ]
+                   "${BASE_URL}vendor/three/three.min.js" "${BASE_URL}vendor/fonts/fonts.css" \
+                   https://github.com/Hwang9170/radr-sim/releases/download/offline/RADR-offline.zip; do
+            code=$(curl -sL -o /dev/null -w '%{http_code}' "$u"); echo "$code $u"; [ "$code" = 200 ]
           done
       - uses: actions/setup-node@v7
         with:

@@ -122,3 +122,22 @@ CI가 실패하면 GitHub 「Actions」 탭에서 실패한 단계를 열어 보
 - AI 교관의 답변(지식 베이스)은 아직 `index.html` 안에 있습니다. 단계 순서·ID 변경은 따라가지만, 문장 수정은 코드에서 합니다.
 - 유지보수 도구는 PC 브라우저(가로 900px 이상)용입니다.
 - 3D 모델 파일은 저장소 용량을 차지합니다. GitHub 권장 저장소 크기(1GB)를 넘지 않게, 쓰지 않는 모델은 `docs/sim/models/`에서 지우세요.
+
+## 8. 독립망(오프라인) 운영
+
+인터넷이 없는 망에서는 **독립망 패키지**를 씁니다. 사이트와 같은 파일에 작은 로컬 서버(`server.ps1`, Windows 기본 PowerShell)가 더해진 것입니다.
+
+| 할 일 | 방법 |
+|---|---|
+| 패키지 받기 | 인터넷 PC에서 https://github.com/Hwang9170/radr-sim/releases/download/offline/RADR-offline.zip (main이 바뀔 때마다 「독립망 패키지」 워크플로가 자동으로 다시 만듦) |
+| 이 PC에서 실행 | 압축 풀기 → `RADR-START.bat` → http://localhost:8080/ |
+| 교육장 공유 | 교관 PC에서 `RADR-LAN-SHARE.bat` 관리자 권한 실행 (8080 포트 방화벽 허용) → 표시된 주소로 접속 |
+| 내용 수정 | 서버 PC에서 `/editor/` → 「저장」. 저장은 기본적으로 서버 PC에서만 가능 (`-AllowRemoteEdit`로 허용) |
+| 되돌리기 | 「저장·배포 → 변경 기록」에서 비교·불러오기 (버전은 `docs/sim/history/`) |
+| 백업 | `docs/sim/scenario.json`, `docs/sim/history/`, `docs/sim/models/` 복사 |
+| 새 패키지로 교체 | 새 패키지를 풀고 위 세 가지를 옮겨 덮어쓰기 |
+
+- 유지보수 도구는 `/api/local`이 응답하면 로컬 모드로 동작합니다 (GitHub 연결 화면 대신 「서버에 저장」).
+- 독립망에서 고친 내용을 인터넷 사이트에도 반영하려면: 도구의 「파일로 내보내기」 → 인터넷 PC의 도구에서 「파일 불러오기」 → 「사이트에 반영」.
+- 개발용으로는 `LOCAL_API=1 node tests/server.mjs`가 같은 저장 기능을 제공합니다. 패키지는 `python tools/package.py`로 직접 만들 수도 있습니다.
+- 외부 주소를 새로 쓰는 코드를 넣으면 안 됩니다. `tests/offline.spec.js`가 인터넷을 막은 상태에서 안내 페이지·시뮬레이터·도구를 열어 확인합니다.
