@@ -2079,7 +2079,7 @@ window.RADR_EDIT={
   showPath,onSelect:cb=>{EDIT.onSelect=cb},vars:()=>Object.assign({},SCV),
   actorPose:id=>{const e=ACT[id];if(!e)return null;const g=e.g;return {x:g.position.x,y:g.position.y,z:g.position.z,heading:g.rotation.y,pitch:g.rotation.z,roll:g.rotation.x,visible:g.visible,shadow:!!(e.csh&&e.csh.visible),steer:e.steer||0,track:e.trackOff||0}},
   focus:id=>{const e=ACT[id];if(!e)return;const p=e.g.position;camTo(p.x-14,10,p.z+16,p.x,0,p.z)},
-  closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*7.5+fz*5.5,3.4,p.z+fz*7.5-fx*5.5);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
+  closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*8-fz*6,4.2,p.z+fz*8+fx*6);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
   autoCam:on=>setAuto(on),
   handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag,
   onDbl:cb=>{EDIT.onDbl=cb},onKey:cb=>{EDIT.onKey=cb},
