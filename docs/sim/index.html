@@ -1700,6 +1700,8 @@ const QBANK=[],QEN=[];
 function loadQuiz(){const map=q=>{const o=Object.assign({},q);o.ph=q.ph?phIdx(q.ph):-1;if(q.sc&&phIdx(q.sc)>=0)o.sc=phIdx(q.sc);else delete o.sc;return o};
   QBANK.length=0;QEN.length=0;((DATA.quiz&&DATA.quiz.general)||[]).forEach(q=>QBANK.push(map(q)));((DATA.quiz&&DATA.quiz.english)||[]).forEach(q=>QEN.push(map(q)))}
 loadQuiz();
+let LOCALSRV=null;
+if(location.protocol.startsWith('http'))fetch('../api/local',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{if(j&&j.ok)LOCALSRV=j}).catch(()=>{});
 const QSETS=[{id:'general',n:'종합 평가',d:'절차·장비·수치·용어 10문항 · 합격선 70%',k:10},{id:'english',n:'영어 용어 퀴즈',d:'RADR 영어 용어 8문항',k:8},{id:'find',n:'장비 찾기 (3D)',d:'3D 화면에서 장비를 직접 찾아 탭 · 5문항',k:5}];
 let QZ=null,prevLabels=true,reveal=null;
 const shuffle=a=>{const r=a.slice();for(let i=r.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[r[i],r[j]]=[r[j],r[i]]}return r};
@@ -1710,7 +1712,7 @@ function startQuiz(id){const set=QSETS.find(s=>s.id===id);let list;
   else if(id==='english')list=shuffle(QEN).slice(0,set.k);
   else list=shuffle(EQ_ORDER).slice(0,set.k).map(k=>({c:'3D 식별',find:true,key:k,q:`대기 지역에 세워진 장비 중 「${EQ[k].name}」를 찾아 탭하세요.`,ph:PH.findIndex(p=>p.equip.includes(k)),ex:`${EQ[k].name}: ${EQ[k].role}`}));
   list=list.map(q=>{if(q.find)return q;const opts=shuffle(q.o.map((o,i)=>({o,ok:i===0})));return Object.assign({},q,{opts})});
-  QZ={id,set,list,i:0,score:0,streak:0,maxStreak:0,correct:0,wrong:[],t0:performance.now(),answered:false,fast:false};
+  QZ={id,set,list,i:0,score:0,streak:0,maxStreak:0,correct:0,wrong:[],res:[],t0:performance.now(),answered:false,fast:false};
   prevLabels=showLabels;showLabels=false;setPlay(false);if(sectionOn)setSection(false);
   $('qIntro').hidden=true;$('qPlay').hidden=false;$('qQuit').hidden=false;$('qHead').textContent=set.n;showQ()}
 function showQ(){const q=QZ.list[QZ.i];QZ.answered=false;reveal=null;selected=null;
@@ -1734,6 +1736,7 @@ function resolve(ok,given,why){const q=QZ.list[QZ.i];QZ.answered=true;const el=(
   if(ok){QZ.correct++;QZ.streak++;QZ.maxStreak=Math.max(QZ.maxStreak,QZ.streak);const tb=Math.round(50*clamp((QZ.lim-el)/QZ.lim,0,1));const sb=Math.min(50,(QZ.streak-1)*10);gain=100+tb+sb;QZ.score+=gain;
     if(el<5)QZ.fast=true;sfx.ok()}
   else{QZ.streak=0;sfx.no();QZ.wrong.push({q,given:given||why||'무응답'})}
+  QZ.res.push({c:q.c,q:q.q,ok:!!ok});
   if(q.find){reveal=q.key;selected=q.key}
   const ans=q.find?EQ[q.key].name:q.opts.find(o=>o.ok).o;
   const fb=$('qFb');fb.hidden=false;fb.className=ok?'ok':'no';
@@ -1756,7 +1759,8 @@ function finishQuiz(){const z=QZ;const n=z.list.length,acc=z.correct/n,g=gradeOf
    <div class="stats"><div><span>점수</span><b>${z.score}</b></div><div><span>정답률</span><b>${Math.round(acc*100)}%</b></div><div><span>소요 시간</span><b>${Math.floor(secs/60)}:${String(secs%60).padStart(2,'0')}</b></div><div><span>최고 연속</span><b>${z.maxStreak}</b></div></div>
    <div class="note">획득 XP +${xp}${nb.length?' · 새 배지: '+nb.map(id=>BADGES.find(b=>b.id===id).n).join(', '):''}</div>
    ${z.wrong.length?`<section><div class="k">틀린 문항 다시 보기</div><div class="review" id="rv"></div></section>`:''}
-   <section><div class="k">결과 제출용 (교관에게 복사해서 보내기)</div><div class="mrow"><input id="mName" placeholder="이름 / 군번" maxlength="40"><button id="mCopy">결과 복사</button></div></section>
+   ${LOCALSRV?`<section><div class="k">교관 PC로 결과 제출</div><div class="mrow"><input id="mName" placeholder="이름 / 군번 (필수)" maxlength="40"><button class="pri" id="mSend">제출</button><button id="mCopy">복사</button></div><div class="note" id="mSent" hidden></div></section>`
+   :`<section><div class="k">결과 제출용 (교관에게 복사해서 보내기)</div><div class="mrow"><input id="mName" placeholder="이름 / 군번" maxlength="40"><button id="mCopy">결과 복사</button></div></section>`}
    <div class="mrow"><button class="pri" id="mRetry">다시 풀기</button><button id="mOther">다른 평가 선택</button><button id="mLearn">학습으로 돌아가기</button></div>`);
   if(z.wrong.length){const rv=$('rv');z.wrong.forEach(w=>{const d=document.createElement('div');const ans=w.q.find?EQ[w.q.key].name:w.q.o[0];
     d.innerHTML='<p class="qq"></p><p class="you"></p><p class="ans"></p><p class="note ex"></p>';d.querySelector('.qq').textContent=w.q.q;d.querySelector('.you').textContent='내 답: '+w.given;d.querySelector('.ans').textContent='정답: '+ans;d.querySelector('.ex').textContent=w.q.ex;
@@ -1764,6 +1768,16 @@ function finishQuiz(){const z=QZ;const n=z.list.length,acc=z.correct/n,g=gradeOf
   $('mName').value=PG.name||'';$('mName').oninput=e=>{PG.name=e.target.value;save()};
   $('mCopy').onclick=()=>{const txt=`[RADR 활주로 피해복구 훈련 결과]\n이름: ${PG.name||'(미입력)'}\n일시: ${new Date().toLocaleString('ko-KR')}\n평가: ${z.set.n}\n점수: ${z.score}점 · 정답률 ${Math.round(acc*100)}% (${z.correct}/${n}) · 등급 ${g} · ${pass?'합격':'재교육 권장'}\n레벨: Lv.${level(PG.xp)+1} ${LVT[level(PG.xp)]} (${PG.xp} XP) · 학습 단계 ${PH.filter(p=>PG.learned.includes(p.id)).length}/${PH.length}`;
     copyText(txt)};
+  if(LOCALSRV){const cats={};z.res.forEach(r=>{const c=cats[r.c]||(cats[r.c]=[0,0]);c[1]++;if(r.ok)c[0]++});
+    const payload={name:'',set:z.id,setName:z.set.n,score:z.score,acc:Math.round(acc*100),correct:z.correct,total:n,grade:g,pass,secs,maxStreak:z.maxStreak,
+      cats,answers:z.res,wrong:z.wrong.map(w=>({c:w.q.c,q:w.q.q,given:w.given,ans:w.q.find?EQ[w.q.key].name:w.q.o[0]})),
+      level:level(PG.xp)+1,xp:PG.xp,learned:PH.filter(p=>PG.learned.includes(p.id)).length,phases:PH.length,client:new Date().toISOString()};
+    $('mSend').onclick=async()=>{const name=$('mName').value.trim();if(!name){toast('이름 또는 군번을 입력하세요');$('mName').focus();return}
+      const b=$('mSend');b.disabled=true;b.textContent='제출 중…';
+      try{payload.name=name;const r=await fetch('../api/results',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(payload)});
+        if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||r.status);
+        b.textContent='제출됨 ✓';const m=$('mSent');m.hidden=false;m.textContent=`${name} · ${z.set.n} ${z.score}점 결과를 교관 PC(${LOCALSRV.host||'서버'})에 제출했습니다.`;toast('결과를 제출했습니다')}
+      catch(e){b.disabled=false;b.textContent='다시 제출';toast('제출하지 못했습니다: '+e.message)}}}
   $('mRetry').onclick=()=>{closeModal();startQuiz(z.id)};$('mOther').onclick=()=>{closeModal();quizIntro()};$('mLearn').onclick=()=>{closeModal();setMode('learn')};
   QZ=null;reveal=null;selected=null;
   $('qIntro').hidden=false;$('qPlay').hidden=true;$('qQuit').hidden=true;$('qHead').textContent='평가';renderQSets();

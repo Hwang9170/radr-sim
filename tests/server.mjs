@@ -3,7 +3,7 @@
 // tool runs in "local" mode: it saves to docs/sim/scenario.json and keeps docs/sim/history/.
 // ROOT=<folder> serves another copy of docs/ (the tests use a temporary copy for saving).
 import http from 'node:http';
-import { readFile, writeFile, appendFile, mkdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, mkdir, stat, rename } from 'node:fs/promises';
 import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,8 +24,26 @@ async function addHistory(text, message) {
   await appendFile(join(HIST, 'log.jsonl'), JSON.stringify({ file, time: new Date().toISOString(), message }) + '\n');
   return file;
 }
+// test results live outside the served folder (like offline/results next to server.ps1)
+const RESULTS = process.env.RESULTS || join(ROOT, '..', 'results');
 async function api(req, res, p) {
   if (p === '/api/local') return json(res, 200, { ok: true, name: 'RADR 로컬 서버', canSave: true, host: 'test' });
+  if (p === '/api/results' && req.method === 'POST') {
+    const b = await body(req); if (b.length > 262144) return json(res, 413, { error: '너무 큽니다' });
+    let d; try { d = JSON.parse(b.toString('utf8')) } catch { return json(res, 400, { error: 'JSON 형식이 아닙니다' }) }
+    if (!d || !d.name || !d.set) return json(res, 400, { error: '이름과 평가 종류가 필요합니다' });
+    await mkdir(RESULTS, { recursive: true });
+    await appendFile(join(RESULTS, 'results.jsonl'), JSON.stringify({ received: new Date().toISOString(), ip: req.socket.remoteAddress, ...d }) + '\n');
+    return json(res, 200, { ok: true });
+  }
+  if (p === '/api/results' && req.method === 'GET') {
+    const t = await readFile(join(RESULTS, 'results.jsonl'), 'utf8').catch(() => '');
+    return json(res, 200, t.split('\n').filter(Boolean).map(l => JSON.parse(l)));
+  }
+  if (p === '/api/results/archive' && req.method === 'POST') {
+    const f = join(RESULTS, 'results.jsonl'); if (!(await stat(f).catch(() => null))) return json(res, 200, { ok: true, file: null });
+    const name = `results-${stamp()}.jsonl`; await rename(f, join(RESULTS, name)); return json(res, 200, { ok: true, file: name });
+  }
   if (p === '/api/history') {
     const t = await readFile(join(HIST, 'log.jsonl'), 'utf8').catch(() => '');
     return json(res, 200, t.split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse());

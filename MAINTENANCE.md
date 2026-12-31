@@ -134,7 +134,8 @@ CI가 실패하면 GitHub 「Actions」 탭에서 실패한 단계를 열어 보
 | 교육장 공유 | 교관 PC에서 `RADR-LAN-SHARE.bat` 관리자 권한 실행 (8080 포트 방화벽 허용) → 표시된 주소로 접속 |
 | 내용 수정 | 서버 PC에서 `/editor/` → 「저장」. 저장은 기본적으로 서버 PC에서만 가능 (`-AllowRemoteEdit`로 허용) |
 | 되돌리기 | 「저장·배포 → 변경 기록」에서 비교·불러오기 (버전은 `docs/sim/history/`) |
-| 백업 | `docs/sim/scenario.json`, `docs/sim/history/`, `docs/sim/models/` 복사 |
+| 평가 결과 | 교육생이 평가 결과 화면에서 「제출」 → 교관은 서버 PC에서 `/results/` (목록·합격률·분류별 정답률·많이 틀린 문항·CSV·인쇄). 저장은 `results/results.jsonl`(사이트 폴더 밖), 열람은 서버 PC에서만, 「새 차수 시작」으로 날짜별 보관 |
+| 백업 | `docs/sim/scenario.json`, `docs/sim/history/`, `docs/sim/models/`, `results/` 복사 |
 | 새 패키지로 교체 | 새 패키지를 풀고 위 세 가지를 옮겨 덮어쓰기 |
 
 - 유지보수 도구는 `/api/local`이 응답하면 로컬 모드로 동작합니다 (GitHub 연결 화면 대신 「서버에 저장」).
