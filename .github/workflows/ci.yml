@@ -16,20 +16,20 @@ jobs:
     name: 시나리오 검사
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
       - run: node tests/validate.mjs
 
   landing:
     name: 안내 페이지 빌드 일치
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: landing/package-lock.json
       - run: npm ci
@@ -50,10 +50,10 @@ jobs:
     needs: scenario
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
@@ -62,7 +62,7 @@ jobs:
         working-directory: tests
       - run: npx playwright test
         working-directory: tests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report
