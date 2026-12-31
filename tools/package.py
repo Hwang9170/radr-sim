@@ -17,9 +17,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     add(z, os.path.join(root, 'MAINTENANCE.md'), 'RADR/MAINTENANCE.md'); n += 1
     sha = os.environ.get('GITHUB_SHA', '')[:7] or 'local'
     zi = zipfile.ZipInfo('RADR/VERSION.txt', time.localtime()[:6])
-    z.writestr(zi, f'RADR offline package
-built {time.strftime("%Y-%m-%d %H:%M")} from commit {sha}
-'); n += 1
+    z.writestr(zi, 'RADR offline package\r\nbuilt ' + time.strftime('%Y-%m-%d %H:%M') + ' from commit ' + sha + '\r\n'); n += 1
     for d, _, files in os.walk(os.path.join(root, 'docs')):
         rel = os.path.relpath(d, root).replace(os.sep, '/')
         if '/sim/history' in rel: continue  # local save history belongs to each site
