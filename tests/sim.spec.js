@@ -94,3 +94,17 @@ test('machines lean with acceleration and sit on contact shadows', async ({ page
   expect(maxRoll).toBeLessThan(0.035);
   expect(r.some(q => q.shadow)).toBe(true);
 });
+
+test('crawler tracks roll and front wheels steer while driving', async ({ page }) => {
+  await page.goto('sim/');
+  await page.waitForFunction(() => window.RADR_EDIT && !document.getElementById('loading'), null, { timeout: 90_000 });
+  const r = await page.evaluate(async () => {
+    const E = RADR_EDIT; E.seek(4, 0.0); E.speed(2); E.play(true); const out = [];
+    for (let i = 0; i < 40; i++) { await new Promise(res => setTimeout(res, 100)); out.push([E.actorPose('excavator').track, E.actorPose('dump').steer]) }
+    E.play(false); E.speed(1); return out;
+  });
+  expect(Math.max(...r.map(x => Math.abs(x[0])))).toBeGreaterThan(1);       // metres of chain rolled
+  const steer = Math.max(...r.map(x => Math.abs(x[1])));
+  expect(steer).toBeGreaterThan(0.02);
+  expect(steer).toBeLessThanOrEqual(0.53);                                   // about 30 degrees lock
+});
