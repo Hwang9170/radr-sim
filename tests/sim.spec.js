@@ -108,3 +108,19 @@ test('crawler tracks roll and front wheels steer while driving', async ({ page }
   expect(steer).toBeGreaterThan(0.02);
   expect(steer).toBeLessThanOrEqual(0.53);                                   // about 30 degrees lock
 });
+
+test('night operations: ?time=night lights the site and the button switches back', async ({ page }) => {
+  const errs = watchErrors(page);
+  await page.goto('sim/?time=night');
+  await ready(page);
+  await expect(page.locator('#tgT')).toHaveText('주간으로');
+  await page.evaluate(() => { RADR_EDIT.seek(4, 0.4); RADR_EDIT.play(true) });
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => RADR_EDIT.play(false));
+  expect(errs).toEqual([]);
+  // the button stores the choice and reloads in daytime
+  await page.locator('#tgT').click();
+  await page.waitForLoadState('load');
+  await ready(page);
+  await expect(page.locator('#tgT')).toHaveText('야간 작업');
+});
