@@ -34,7 +34,7 @@ const st = {
   tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
   undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
   gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
-  nodes: {}, history: null, cmp: null, snap: store.get('radr.editor.snap', 0), dragging: false
+  nodes: {}, history: null, cmp: null, local: null, snap: store.get('radr.editor.snap', 0), dragging: false
 };
 const D = () => st.data;
 const curPhase = () => D().phases[st.phase];
@@ -63,7 +63,8 @@ function fixSel() {
 }
 function updateStatus() {
   const s = $('#status'); const same = C.format(st.data) === st.remoteStr;
-  s.textContent = same ? '사이트 버전과 같음' : '편집 중 · 아직 사이트에 반영되지 않은 변경이 있습니다 (자동 저장됨)';
+  s.textContent = st.local ? (same ? '서버에 저장된 버전과 같음 · 로컬(독립망) 모드' : '편집 중 · 아직 서버에 저장하지 않은 변경이 있습니다 (임시 저장됨)')
+    : same ? '사이트 버전과 같음' : '편집 중 · 아직 사이트에 반영되지 않은 변경이 있습니다 (자동 저장됨)';
   s.classList.toggle('dirty', !same);
   $('#bUndo').disabled = !st.undo.length; $('#bRedo').disabled = !st.redo.length;
 }
@@ -1077,11 +1078,11 @@ function listDeploy(L) {
   else L.append(h('div', { class: errs.length ? 'note bad' : 'note warn' }, errs.length ? `오류 ${errs.length}개 · 고친 뒤에 반영할 수 있습니다` : `확인 권장 ${warns.length}개 (반영은 가능)`),
     h('ul', { class: 'issues' }, is.map(x => h('li', { class: x.level + (x.nav ? ' go' : ''), title: x.nav ? '눌러서 고칠 곳으로 이동' : '', onclick: x.nav ? () => goTo(x.nav) : null }, h('b', {}, x.where), h('br'), x.msg))));
   const df = siteDiff();
-  L.append(h('div', { class: 'grp' }, h('span', {}, '바뀐 내용 (사이트 버전 대비)'), h('span', { class: 'badge' }, df.length)));
+  L.append(h('div', { class: 'grp' }, h('span', {}, st.local ? '바뀐 내용 (저장된 버전 대비)' : '바뀐 내용 (사이트 버전 대비)'), h('span', { class: 'badge' }, df.length)));
   L.append(df.length ? diffList(df) : h('div', { class: 'muted', style: 'font-size:12px;margin:0 6px 6px' }, '사이트 버전과 같습니다'));
   L.append(h('div', { class: 'grp' }, h('span', {}, '백업')),
     h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: exportJson }, '파일로 내보내기'), h('button', { class: 'sm', onclick: () => $('#fileImport').click() }, '파일 불러오기'),
-      h('button', { class: 'sm danger', onclick: revertToSite }, '편집 버리고 사이트 버전으로')));
+      h('button', { class: 'sm danger', onclick: revertToSite }, st.local ? '편집 버리고 저장된 버전으로' : '편집 버리고 사이트 버전으로')));
 }
 function exportJson() {
   const b = new Blob([C.format(st.data)], { type: 'application/json' }); const a = h('a', { href: URL.createObjectURL(b), download: `scenario-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -1104,9 +1105,49 @@ const repoPath = () => `/repos/${st.gh.owner}/${st.gh.repo}`;
 const b64utf8 = s => { const b = new TextEncoder().encode(s); let out = ''; for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(out) };
 const b64buf = buf => { const b = new Uint8Array(buf); let out = ''; for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(out) };
 const utf8b64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), c => c.charCodeAt(0)));
+// local (offline) server: scenario.json on that server, versions in sim/history/
+async function fetchLocal(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status + ' ' + r.statusText); return r.json() }
 async function fetchRemote(ref) {
+  if (st.local) return fetchLocal(ref ? '../sim/history/' + encodeURIComponent(ref) : '../sim/scenario.json');
   const j = await gh(`${repoPath()}/contents/${SITE.path}?ref=${encodeURIComponent(ref || st.gh.branch)}`, { cache: 'no-store' });
   if (!ref) st.baseSha = j.sha; return JSON.parse(utf8b64(j.content));
+}
+const PUB = () => st.local ? '저장' : '사이트에 반영';
+function inspDeployLocal(I, msg, log, errs, changed, pendingList) {
+  const L = st.local;
+  I.append(...[h('h2', {}, '서버에 저장'), h('p', { class: 'sub' }, `인터넷 없이 이 망의 RADR 로컬 서버(${L.host || '서버 PC'})에 저장합니다. 저장하는 즉시 같은 망에서 시뮬레이터를 여는 모든 사람에게 적용됩니다 (열려 있던 화면은 새로고침).`),
+    !L.canSave ? h('div', { class: 'note bad' }, '이 PC에서는 저장할 수 없습니다. 서버 PC에서 유지보수 도구를 열어 저장하세요. (여기서 고친 내용은 「파일로 내보내기」로 옮길 수 있습니다)') : null,
+    !changed && !pendingList.length ? h('div', { class: 'note' }, '서버에 저장된 버전과 같습니다. 저장할 변경이 없습니다.') : null,
+    pendingList.length ? h('div', { class: 'note warn' }, `함께 저장할 3D 모델 파일: ${pendingList.join(', ')}`) : null,
+    errs ? h('div', { class: 'note bad' }, `검사 오류 ${errs}개가 있어 저장할 수 없습니다. 왼쪽 목록을 확인하세요.`) : null,
+    field('무엇을 바꿨나요? (변경 기록에 남습니다)', msg, changed ? '자동으로 채운 요약입니다. 구체적으로 고쳐 쓰면 나중에 찾기 쉽습니다.' : null),
+    h('button', { class: 'pri', style: 'width:100%;padding:10px', disabled: !!errs || !L.canSave || (!changed && !pendingList.length), onclick: () => publishLocal(msg.value.trim(), log) }, '서버에 저장하기'),
+    log,
+    h('h3', {}, '변경 기록 · 이전 버전으로 되돌리기'),
+    h('p', { class: 'muted', style: 'font-size:12px;margin-top:-4px' }, '저장할 때마다 서버의 docs/sim/history/ 폴더에 그 버전이 보관됩니다.')].filter(Boolean));
+}
+async function publishLocal(message, log) {
+  log.hidden = false; log.textContent = ''; const say = s => { log.textContent += s + '\n'; log.scrollTop = log.scrollHeight };
+  const btns = document.querySelectorAll('#insp button'); btns.forEach(b => b.disabled = true);
+  try {
+    if (issues().some(x => x.level === 'error')) throw new Error('검사 오류가 있습니다');
+    message = message || '시나리오 수정 (유지보수 도구)';
+    const put = async (url, body, headers) => { const r = await fetch(url, { method: 'PUT', body, headers }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status + ' ' + r.statusText); return j };
+    for (const path of Object.keys(pending)) {
+      if (!D().actors.some(a => a.model?.url === path)) continue;
+      say(`3D 모델 저장 중: ${path}`);
+      await put('../api/' + path.split('/').map(encodeURIComponent).join('/'), pending[path], { 'Content-Type': 'application/octet-stream' });
+      delete pending[path]; IDB.del(path);
+    }
+    say('시나리오 저장 중…');
+    const text = C.format(st.data);
+    const j = await put('../api/scenario', text, { 'Content-Type': 'application/json; charset=utf-8', 'X-Message': encodeURIComponent(message) });
+    st.remoteStr = text; updateStatus(); st.history = null;
+    say('✓ 저장 완료 (' + j.file + ')');
+    say('같은 망의 시뮬레이터 화면은 새로고침하면 바뀐 내용이 보입니다.');
+    toast('서버에 저장했습니다');
+  } catch (e) { say('✗ ' + e.message); toast('저장하지 못했습니다: ' + e.message, true) }
+  finally { btns.forEach(b => b.disabled = false); if (st.tab === 'deploy') setTimeout(() => renderInspector(), 1200) }
 }
 function inspDeploy(I) {
   const g = st.gh; const saveGh = () => store.set('radr.editor.gh', g.remember ? g : Object.assign({}, g, { token: '' }));
@@ -1115,6 +1156,7 @@ function inspDeploy(I) {
   const msg = h('input', { value: C.diffSummary(siteDiff()), placeholder: '예: 굴착 단계에 덤프트럭 1대 추가' });
   const log = h('div', { id: 'log', hidden: true });
   const pendingList = Object.keys(pending).filter(p => D().actors.some(a => a.model?.url === p));
+  if (st.local) inspDeployLocal(I, msg, log, errs, changed, pendingList); else
   // (Element.append would print a skipped null as the text "null")
   I.append(...[h('h2', {}, '사이트에 반영'), h('p', { class: 'sub' }, '편집한 내용을 GitHub 저장소에 저장하면 GitHub Pages가 1~2분 안에 사이트를 다시 만듭니다.'),
     !changed && !pendingList.length ? h('div', { class: 'note' }, '사이트 버전과 같습니다. 반영할 변경이 없습니다.') : null,
@@ -1141,13 +1183,17 @@ function inspDeploy(I) {
   const hist = h('div', {}); I.append(hist);
   if (!st.history) { hist.append(h('div', { class: 'muted', style: 'font-size:13px' }, '불러오는 중…')); loadHistory().then(() => { if (st.tab === 'deploy') renderInspector() }) }
   else if (st.history.error) hist.append(h('div', { class: 'note warn' }, '기록을 불러오지 못했습니다: ' + st.history.error));
+  else if (!st.history.length) hist.append(h('div', { class: 'muted', style: 'font-size:13px' }, st.local ? '아직 저장한 기록이 없습니다. 처음 저장할 때 원래 버전도 함께 보관됩니다.' : '기록이 없습니다'));
   else st.history.forEach(c => hist.append(h('div', { class: 'item', style: 'cursor:default' },
-    h('span', { class: 't', title: c.commit.message }, h('span', { class: 'muted mono', style: 'font-size:11.5px' }, new Date(c.commit.author.date).toLocaleString('ko-KR') + ' · '), c.commit.message.split('\n')[0]),
-    h('button', { class: 'sm fix', title: '이 버전과 지금 편집본의 차이 보기', onclick: async () => { try { const d = await fetchRemote(c.sha); st.cmp = { label: new Date(c.commit.author.date).toLocaleString('ko-KR') + ' 버전', list: C.diff(d, D()) }; renderInspector() } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '비교'),
-    h('button', { class: 'sm fix', onclick: async () => { if (!confirm('이 버전을 편집기로 불러올까요? (불러온 뒤 「사이트에 반영」을 눌러야 사이트가 바뀝니다)')) return; try { const d = await fetchRemote(c.sha); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast('이전 버전을 불러왔습니다. 확인 후 「사이트에 반영」을 누르세요.') } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '불러오기'))));
+    h('span', { class: 't', title: c.msg }, h('span', { class: 'muted mono', style: 'font-size:11.5px' }, new Date(c.date).toLocaleString('ko-KR') + ' · '), c.msg.split('\n')[0]),
+    h('button', { class: 'sm fix', title: '이 버전과 지금 편집본의 차이 보기', onclick: async () => { try { const d = await fetchRemote(c.id); st.cmp = { label: new Date(c.date).toLocaleString('ko-KR') + ' 버전', list: C.diff(d, D()) }; renderInspector() } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '비교'),
+    h('button', { class: 'sm fix', onclick: async () => { if (!confirm(`이 버전을 편집기로 불러올까요? (불러온 뒤 「${PUB()}」을 눌러야 실제로 바뀝니다)`)) return; try { const d = await fetchRemote(c.id); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast(`이전 버전을 불러왔습니다. 확인 후 「${PUB()}」을 누르세요.`) } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '불러오기'))));
 }
 async function loadHistory() {
-  try { st.history = await gh(`${repoPath()}/commits?path=${SITE.path}&sha=${encodeURIComponent(st.gh.branch)}&per_page=15`) } catch (e) { st.history = { error: e.message } }
+  try {
+    st.history = st.local ? (await fetchLocal('../api/history')).slice(0, 30).map(x => ({ id: x.file, date: x.time, msg: x.message || '' }))
+      : (await gh(`${repoPath()}/commits?path=${SITE.path}&sha=${encodeURIComponent(st.gh.branch)}&per_page=15`)).map(c => ({ id: c.sha, date: c.commit.author.date, msg: c.commit.message }));
+  } catch (e) { st.history = { error: e.message } }
 }
 async function publish(message, log) {
   log.hidden = false; log.textContent = ''; const say = s => { log.textContent += s + '\n'; log.scrollTop = log.scrollHeight };
@@ -1282,6 +1328,8 @@ $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
 window.addEventListener('beforeunload', () => store.set('radr.editor.draft', st.data));
 (async function boot() {
   let remote = null;
+  try { const r = await fetch('../api/local', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); if (j && j.ok) st.local = j } } catch (e) { }
+  if (st.local) { $('#bPublish').textContent = '저장'; $('#bPublish').title = '이 망의 로컬 서버에 저장'; document.querySelector('header a[href="../sim/"] button').textContent = '시뮬레이터 열기' }
   try { remote = await fetchRemote() } catch (e) { try { remote = await fetch('../sim/scenario.json', { cache: 'no-cache' }).then(r => r.json()) } catch (e2) { } }
   st.remoteStr = remote ? C.format(remote) : '';
   const draft = store.get('radr.editor.draft', null);

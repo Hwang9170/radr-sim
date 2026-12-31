@@ -1,0 +1,44 @@
+# Builds the offline package (for isolated networks) whenever the site changes, and keeps it at a fixed link:
+#   https://github.com/Hwang9170/radr-sim/releases/download/offline/RADR-offline.zip
+# Scenario edits published from the maintenance tool also land here automatically.
+name: 독립망 패키지
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'offline/**', 'tools/package.py', 'MAINTENANCE.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: offline-package
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: 시나리오 검사
+        run: node tests/validate.mjs
+      - name: 패키지 만들기
+        run: python3 tools/package.py RADR-offline.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RADR-offline
+          path: RADR-offline.zip
+      - name: 고정 링크에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="인터넷이 없는 독립망용 패키지입니다. 압축을 풀고 RADR-START.bat 을 실행하세요 (README.txt 참고).
+
+          최종 갱신: $(date -u -d '+9 hours' '+%Y-%m-%d %H:%M') KST · 커밋 ${GITHUB_SHA::7}"
+          if gh release view offline >/dev/null 2>&1; then
+            gh release upload offline RADR-offline.zip --clobber
+            gh release edit offline --notes "$notes"
+          else
+            gh release create offline RADR-offline.zip --title "독립망(오프라인) 패키지" --notes "$notes" --latest
+          fi
