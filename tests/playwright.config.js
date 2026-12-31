@@ -12,6 +12,7 @@ export default defineConfig({
   testMatch: /.*\.spec\.js/,
   timeout: 180_000,
   workers: process.env.CI ? 1 : 2,
+  fullyParallel: true, // tests are independent; lets CI split the suite evenly (--shard)
   expect: { timeout: 15_000 },
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',

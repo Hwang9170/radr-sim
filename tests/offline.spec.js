@@ -49,6 +49,7 @@ test.describe('isolated network', () => {
   });
 
   test.describe('maintenance tool on the local server', () => {
+    test.describe.configure({ mode: 'serial' }); // one shared test server on a fixed port
     // LOCAL_BASE + LOCAL_ROOT: test an already running server instead (e.g. offline/server.ps1 on Windows)
     const ext = process.env.LOCAL_BASE;
     let srv, root = process.env.LOCAL_ROOT; const PORT = 4175, BASE = ext || `http://localhost:${PORT}/`;
