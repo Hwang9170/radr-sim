@@ -34,7 +34,7 @@ const st = {
   tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
   undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
   gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
-  nodes: {}, history: null, cmp: null, local: null, gz: store.get('radr.editor.gz', 'translate'), gzT: null, snap: store.get('radr.editor.snap', 0), dragging: false
+  nodes: {}, nodeInfo: {}, history: null, cmp: null, local: null, gz: store.get('radr.editor.gz', 'translate'), gzT: null, snap: store.get('radr.editor.snap', 0), dragging: false
 };
 const D = () => st.data;
 const curPhase = () => D().phases[st.phase];
@@ -737,6 +737,8 @@ function inspActor(I) {
       m.base !== 'person' ? field('크기 배율', slider(() => m.scale ?? 1, v => mut(d => A(d).model.scale = v), { min: 0.3, max: 3, step: 0.05 })) : null));
   if (['bar', 'box'].includes(m.base)) I.append(h('div', { class: 'grid3' }, field('폭 (m)', exprIn(() => m.w, v => mut(d => A(d).model.w = v))), field('높이 (m)', exprIn(() => m.h, v => mut(d => A(d).model.h = v))), field('길이 (m)', exprIn(() => m.len, v => mut(d => A(d).model.len = v)))));
   if (m.base === 'gltf') I.append(gltfPanel(a, A));
+  else if (a.kind === 'equipment') I.append(h('div', { class: 'note' }, h('b', {}, '실사 모델로 바꾸기 · '), '블렌더 등에서 만든 GLB 파일로 이 장비의 모습만 바꿉니다. 색·크기와 지금까지 만든 애니메이션은 그대로 쓰이며, 붐·버킷·바퀴는 부품 이름으로 자동 연결됩니다. 이 장비를 고른 채 .glb 파일을 미리보기에 끌어 놓아도 됩니다.',
+    h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: () => { st.replaceFor = a.id; $('#fileModel').click() } }, '실사 3D 모델로 교체 (GLB)…'))));
   if (a.kind === 'equipment') {
     I.append(h('h3', {}, '대기 위치 (장비 대기 지역)'),
       h('div', { class: 'grid3' }, field('x (m)', num(() => a.park?.x, v => mut(d => A(d).park.x = v))), field('z (m)', num(() => a.park?.z, v => mut(d => A(d).park.z = v))), field('방향 (°)', num(() => a.park?.a, v => mut(d => A(d).park.a = v)))),
@@ -788,9 +790,11 @@ async function storeModel(f) {
   return path;
 }
 $('#fileModel').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; const a = actorById(st.actor); if (!f || !a) return;
+  const f = e.target.files[0]; e.target.value = ''; const a = actorById(st.replaceFor || st.actor); st.replaceFor = null; if (!f || !a) return;
   const path = await storeModel(f); if (!path) return;
-  mut(d => { const A = d.actors.find(x => x.id === a.id); A.model.base = 'gltf'; A.model.url = path }, true);
+  const linked = a.model.base === 'gltf' && Object.values(a.model.joints || {}).some(j => j.node);
+  if (a.model.base !== 'gltf' || !linked) { await replaceWithModel(a.id, path); return }
+  mut(d => { const A = d.actors.find(x => x.id === a.id); A.model.url = path }, true);
   toast(`「${f.name}」을(를) 불러왔습니다. 「${PUB()}」 때 함께 올라갑니다.`);
 });
 // drag files from the desktop: a .glb becomes a new machine where it is dropped, a .json scenario is loaded
@@ -809,8 +813,12 @@ async function dropFiles(files, pos) {
   for (const f of files) {
     if (/\.(glb|gltf)$/i.test(f.name)) {
       const path = await storeModel(f); if (!path) continue;
+      const sel = st.tab === 'actors' && actorById(st.actor);
+      if (sel && sel.kind === 'equipment' && confirm(`선택한 「${sel.name}」의 모습을 「${f.name}」(으)로 바꿀까요?\n색·크기·애니메이션은 그대로 쓰입니다.\n\n[취소]를 누르면 새 장비로 추가합니다.`)) { await replaceWithModel(sel.id, path); continue }
       const name = f.name.replace(/\.(glb|gltf)$/i, '').replace(/[_-]+/g, ' ').trim() || '3D 모델';
-      mut(d => { const a = newActorObj('equipment', 'gltf', d); a.model.url = path; a.name = a.short = name; d.actors.push(a) }, true);
+      const { r, base, patch } = await rigFor(path, null);
+      mut(d => { const a = newActorObj('equipment', 'gltf', d); Object.assign(a.model, { url: path }, patch); a.name = a.short = name; d.actors.push(a) }, true);
+      toast(rigReport(r, base));
       const id = D().actors.at(-1).id;
       if (pos) dropAt({ actor: id }, pos); else { st.tab = 'actors'; st.actor = id; renderAll() }
       toast(`「${f.name}」을(를) 장비로 추가했습니다. 「장비·인력」 탭에서 붐·버킷을 연결하고, G·R·S로 위치·방향·크기를 맞추세요.`);
@@ -825,8 +833,34 @@ function listNodes(url) {
   return new Promise(res => {
     if (!window.THREE || !THREE.GLTFLoader) return res([]);
     const src = window.RADR_EDITOR_BLOBS[url] || '../sim/' + url;
-    new THREE.GLTFLoader().load(src, g => { const names = []; g.scene.traverse(o => { if (o.name && o !== g.scene) names.push(o.name) }); st.nodes[url] = names; res(names) }, undefined, () => { st.nodes[url] = []; res([]) });
+    new THREE.GLTFLoader().load(src, g => {
+      const names = [], parents = {}, size = {}; const b = new THREE.Box3(), v = new THREE.Vector3(); g.scene.updateMatrixWorld(true);
+      g.scene.traverse(o => { if (!o.name || o === g.scene) return; names.push(o.name); parents[o.name] = o.parent && o.parent !== g.scene ? o.parent.name : '';
+        b.setFromObject(o); if (!b.isEmpty()) { b.getSize(v); size[o.name] = Math.max(v.x, v.y, v.z) / 2 } });
+      st.nodes[url] = names; st.nodeInfo[url] = { parents, size }; res(names) }, undefined, () => { st.nodes[url] = []; res([]) });
   });
+}
+// connect a model's parts by name; joints keep the built-in names of `base` so its animations keep working
+async function rigFor(path, base) {
+  const names = st.nodes[path] || await listNodes(path); const info = st.nodeInfo[path] || {};
+  if (!base || base === 'gltf') base = C.guessBase(names);
+  const r = C.autoRig(names, base, info.parents);
+  const rs = r.wheels.map(n => (info.size || {})[n]).filter(x => x > 0.05 && x < 3);
+  return { r, base, patch: { joints: r.joints, wheels: r.wheels, wheelR: rs.length ? r3(rs.reduce((x, y) => x + y, 0) / rs.length) : 0.5, spins: r.spins, shows: r.shows, prevBase: base } };
+}
+function rigReport(r, base) {
+  const lbl = k => (r.joints[k] && r.joints[k].label) || k;
+  const parts = [r.found.map(lbl).join('·'), r.wheels.length ? `바퀴 ${r.wheels.length}개` : '', Object.keys(r.spins).concat(Object.keys(r.shows)).join('·')].filter(Boolean);
+  return `${C.MODELS[base] ? C.MODELS[base].label + ' 기준 · ' : ''}${parts.length ? '연결: ' + parts.join(' · ') : '이름으로 연결된 부품 없음'}${r.missing.length ? ` · 못 찾음: ${r.missing.map(lbl).join('·')} (아래에서 부품을 직접 고르세요)` : ''}`;
+}
+// swap a built-in machine for a real 3D model, keeping its colour, size and all of its animations
+async function replaceWithModel(id, path) {
+  const a = actorById(id); if (!a) return;
+  const from = a.model.base === 'gltf' ? a.model.prevBase : a.model.base;
+  const { r, base, patch } = await rigFor(path, from);
+  mut(d => { const A = d.actors.find(x => x.id === id); A.model = Object.assign({ base: 'gltf', url: path, color: A.model.color, scale: A.model.scale ?? 1, rotY: 0, offsetY: 0 }, patch) }, true);
+  st.actor = id; st.tab = 'actors'; renderAll();
+  toast(`「${a.name}」을(를) 실사 모델로 바꿨습니다. ${rigReport(r, base)}`);
 }
 function gltfPanel(a, A) {
   const m = a.model; const wrap = h('div', {});
@@ -838,7 +872,10 @@ function gltfPanel(a, A) {
       pending[m.url] ? '이 파일은 아직 사이트에 없습니다. 「사이트에 반영」을 누르면 함께 올라갑니다.' : 'docs/sim/models/ 폴더에 있는 파일입니다.'),
     h('div', { class: 'grid2' }, field('방향 보정 (°)', num(() => m.rotY ?? 0, v => mut(d => A(d).model.rotY = v), { step: 90 }), '앞쪽이 +x(오른쪽)를 보게 맞추세요'), field('높이 보정 (m)', num(() => m.offsetY ?? 0, v => mut(d => A(d).model.offsetY = v), { step: 0.05 }))),
     h('h3', {}, '움직이는 부품 → 관절'),
-    h('p', { class: 'sub' }, '파일 안 부품(노드)을 골라 관절 이름을 붙이면, 애니메이션 탭의 「관절 움직임」에서 키프레임으로 움직일 수 있습니다.'));
+    h('p', { class: 'sub' }, '파일 안 부품(노드)을 골라 관절 이름을 붙이면, 애니메이션 탭의 「관절 움직임」에서 키프레임으로 움직일 수 있습니다.'),
+    h('div', { class: 'btns' }, h('button', { class: 'sm', disabled: !m.url, title: 'Boom, Arm, Bucket, Wheel… 같은 부품 이름(한글 붐·암·버킷·바퀴도 가능)으로 관절과 바퀴를 찾아 연결', onclick: async () => {
+      const { r, base, patch } = await rigFor(m.url, m.prevBase); mut(d => Object.assign(A(d).model, patch), true); toast(rigReport(r, base)) } }, '부품 이름으로 자동 연결'),
+      m.prevBase && C.MODELS[m.prevBase] ? h('span', { class: 'muted', style: 'font-size:12px' }, `기준: ${C.MODELS[m.prevBase].label} (기존 애니메이션과 같은 관절 이름)`) : null));
   const js = m.joints || {};
   Object.entries(js).forEach(([k, j]) => wrap.append(h('div', { class: 'note', style: 'padding:8px' },
     h('div', { class: 'grid2' }, field('관절 이름 (영문)', txt(() => k, () => { }, { mono: true, change: v => { v = v.trim(); if (!/^[a-zA-Z]\w*$/.test(v) || js[v]) { toast('영문 이름을 쓰고, 다른 관절과 겹치지 않게 하세요', true); renderInspector(); return } mut(d => { const J = A(d).model.joints; J[v] = J[k]; delete J[k]; d.phases.forEach(p => p.actions.forEach(x => { if (x.actor === a.id && x.joint === k) x.joint = v })) }, true) } })),

@@ -56,3 +56,17 @@ test('validate: content checks warn with a place to jump to', () => {
   const c = copy(); c.quiz.general[2].o[1] = '';
   expect(C.validate(c).find(x => x.level === 'error').nav).toEqual({ tab: 'quiz', set: 'general', quiz: 2 });
 });
+
+test('autoRig: parts are linked by name, keeping the built-in joint names', () => {
+  const r = C.autoRig(['Excavator', 'Upper_Body', 'Boom', 'Boom_Cylinder', 'Arm', 'Bucket', 'Bucket_Pin'], 'excavator');
+  expect(r.found).toEqual(['swing', 'boom', 'arm', 'bucket']);
+  expect(r.joints.boom.node).toBe('Boom');          // not the hydraulic cylinder
+  expect(r.joints.swing.axis).toBe('y');
+  const t = C.autoRig(['Truck', 'Dump_Body', 'Wheel_FL', 'Wheel_FL_Hub', 'Wheel_RR'], 'dump', { Wheel_FL_Hub: 'Wheel_FL' });
+  expect(t.joints.bed.node).toBe('Dump_Body');
+  expect(t.wheels).toEqual(['Wheel_FL', 'Wheel_RR']);
+  expect(t.missing).toEqual(['load']);              // kept as an unlinked joint so old animations stay valid
+  expect(C.autoRig(['굴삭기', '상부', '붐', '암', '버킷'], 'excavator').found.length).toBe(4);
+  expect(C.guessBase(['Body', 'Drum', 'Wheel_L'])).toBe('roller');
+  expect(C.guessBase(['Loader', 'Lift_Arm', 'Bucket'])).toBe('loader');
+});
