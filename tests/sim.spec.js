@@ -79,3 +79,18 @@ test('a reordered and extended scenario (draft) runs', async ({ page }) => {
   await expect(page.locator('.lbl', { hasText: '안전요원' })).toBeVisible();
   expect(errs).toEqual([]);
 });
+
+test('machines lean with acceleration and sit on contact shadows', async ({ page }) => {
+  await page.goto('sim/');
+  await page.waitForFunction(() => window.RADR_EDIT && !document.getElementById('loading'), null, { timeout: 90_000 });
+  const r = await page.evaluate(async () => {
+    const E = RADR_EDIT; E.seek(2, 0.05); E.play(true); const out = [];
+    for (let i = 0; i < 40; i++) { await new Promise(res => setTimeout(res, 100)); out.push(E.actorPose('loader')) }
+    E.play(false); return out;
+  });
+  const maxPitch = Math.max(...r.map(q => Math.abs(q.pitch))), maxRoll = Math.max(...r.map(q => Math.abs(q.roll)));
+  expect(maxPitch + maxRoll).toBeGreaterThan(0.002);   // the body moves on its suspension
+  expect(maxPitch).toBeLessThan(0.035);                // but stays within about 2 degrees
+  expect(maxRoll).toBeLessThan(0.035);
+  expect(r.some(q => q.shadow)).toBe(true);
+});

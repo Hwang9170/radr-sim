@@ -529,6 +529,7 @@ renderer.toneMappingExposure=0.62;
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=HI?THREE.PCFSoftShadowMap:THREE.PCFShadowMap;
 renderer.localClippingEnabled=true;
 stage.appendChild(renderer.domElement);
+{const v=document.createElement('div');v.style.cssText='position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse 75% 70% at 50% 48%,rgba(0,0,0,0) 55%,rgba(10,12,14,.28) 100%)';stage.appendChild(v)}
 const scene=new THREE.Scene();
 const camera=new THREE.PerspectiveCamera(42,1,0.4,7000);
 camera.position.set(-38,28,46);
@@ -671,9 +672,35 @@ const TEX={};
   TEX.sock=canvasTex((x,w,h)=>{for(let i=0;i<5;i++){x.fillStyle=i%2?'#f2f0ea':'#e8622a';x.fillRect(i*w/5,0,w/5,h)}},128,32,true);
 })();
 
+// a crown made of a few overlapping lumpy blobs; smooth normals and darker undersides give it volume
+function treeCrownGeo(){const parts=[[0,0,0,1],[0.42,-0.18,0.2,0.72],[-0.38,-0.12,-0.25,0.7],[0.05,0.38,-0.1,0.62]];
+  const pos=[],nor=[],col=[],idx=[];
+  parts.forEach(([ox,oy,oz,sc])=>{const g=new THREE.SphereGeometry(1,HI?14:10,HI?10:7);const a=g.attributes.position;
+    for(let i=0;i<a.count;i++){const x=a.getX(i),y=a.getY(i),z=a.getZ(i);const k=0.84+hash2(x*2.3+ox*7,y*3.1+z*1.7+oz*5)*0.3;a.setXYZ(i,ox+x*sc*k,oy+y*sc*k,oz+z*sc*k)}
+    g.computeVertexNormals();const base=pos.length/3;
+    for(let i=0;i<a.count;i++){pos.push(a.getX(i),a.getY(i),a.getZ(i));nor.push(g.attributes.normal.getX(i),g.attributes.normal.getY(i),g.attributes.normal.getZ(i));
+      const sh=0.5+0.55*sm((a.getY(i)+0.9)/1.7);col.push(sh,sh,sh*0.95)}
+    g.index.array.forEach(v=>idx.push(base+v));g.dispose()});
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));geo.setIndex(idx);return geo}
+
 // ---------- materials ----------
 function M(c,o){return new THREE.MeshStandardMaterial(Object.assign({color:C(c),roughness:.6,metalness:.1,envMapIntensity:.8},o||{}))}
-function paint(c,o){return M(c,Object.assign({map:TEX.grime,roughness:.48,metalness:.28,envMapIntensity:1},o||{}))}
+// dust and mud that collect on the lower part of a machine: the height mask uses world height (so a machine
+// in a crater gets dirtier), the blotches use the part's own coordinates so they stay put while it drives
+function addDirt(mat,amt){
+  mat.onBeforeCompile=sh=>{sh.uniforms.uDirt={value:amt};
+    sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vDirtW;varying vec3 vDirtL;')
+      .replace('#include <begin_vertex>','#include <begin_vertex>\nvDirtL=transformed;vDirtW=(modelMatrix*vec4(transformed,1.0)).xyz;');
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vDirtW;varying vec3 vDirtL;uniform float uDirt;'+
+      'float dH(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}'+
+      'float dN(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(mix(dH(i),dH(i+vec3(1,0,0)),f.x),mix(dH(i+vec3(0,1,0)),dH(i+vec3(1,1,0)),f.x),f.y),mix(mix(dH(i+vec3(0,0,1)),dH(i+vec3(1,0,1)),f.x),mix(dH(i+vec3(0,1,1)),dH(i+vec3(1,1,1)),f.x),f.y),f.z);}')
+      .replace('#include <map_fragment>','#include <map_fragment>\nfloat dn=dN(vDirtL*2.7)*0.6+dN(vDirtL*9.0)*0.4;'+
+        'float dirtK=uDirt*clamp((1.0-smoothstep(0.05,1.1+dn*0.8,vDirtW.y))*(0.35+dn*0.9),0.0,1.0);'+
+        'diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.29,0.25,0.19)*(0.75+dn*0.5),dirtK*0.8);')
+      .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,0.97,dirtK);')};
+  mat.customProgramCacheKey=()=>'dirt'+amt;return mat}
+function paint(c,o){return addDirt(M(c,Object.assign({map:TEX.grime,roughness:.48,metalness:.28,envMapIntensity:1},o||{})),1)}
 function addMesh(g,geo,mat,x,y,z,noShadow){const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=!noShadow;m.receiveShadow=true;g.add(m);return m}
 function box(g,w,h,d,mat,x,y,z){return addMesh(g,new THREE.BoxGeometry(w,h,d),mat,x,y,z)}
 function rbox(g,w,h,d,mat,x,y,z,r){const rr=r===undefined?Math.min(w,h,d)*0.14:r;return addMesh(g,new THREE.RoundedBoxGeometry(w,h,d,HI?2:1,rr),mat,x,y,z)}
@@ -688,6 +715,7 @@ const RIM=M(0x5d6157,{metalness:.55,roughness:.45}),HUB=M(0x9a9d9e,{metalness:.8
 const GLASS=new THREE.MeshStandardMaterial({color:C(0x18222a),roughness:.04,metalness:.3,envMapIntensity:1.8});
 const DARK=M(0x2b2e30,{roughness:.7,metalness:.35}),STEEL=M(0x7d8285,{metalness:.8,roughness:.38}),CHROME=M(0xdfe3e5,{metalness:1,roughness:.12,envMapIntensity:1.3});
 const BLACK=M(0x161718,{roughness:.85,metalness:.1}),WEAR=M(0x4a4a46,{metalness:.7,roughness:.5,map:TEX.grime});
+[[TIRE,.9],[RIM,1],[DARK,.9],[BLACK,.7],[WEAR,1],[STEEL,.6]].forEach(([m,a])=>addDirt(m,a));
 const LAMP=new THREE.MeshStandardMaterial({color:C(0xfff7e8),emissive:C(0xfff0d0),emissiveIntensity:.5,roughness:.1,metalness:.2});
 const TAIL=new THREE.MeshStandardMaterial({color:C(0x8a1010),emissive:C(0xc01818),emissiveIntensity:.35,roughness:.2});
 const AMBER=new THREE.MeshStandardMaterial({color:C(0xffa000),emissive:C(0xff9000),emissiveIntensity:.8,roughness:.3,transparent:true,opacity:.92});
@@ -825,8 +853,8 @@ const SCN=new THREE.Group();scene.add(SCN);
     for(let i=0;i<n;i++){const x=-650+i*(1300/n);d.position.set(x,1.2,-150);d.updateMatrix();posts.setMatrixAt(i,d.matrix)}SCN.add(posts);
     const wire=new THREE.Mesh(new THREE.PlaneGeometry(1300,2.2),new THREE.MeshStandardMaterial({color:C(0x8a8f90),transparent:true,opacity:.18,side:THREE.DoubleSide,depthWrite:false}));wire.position.set(0,1.2,-150);SCN.add(wire)}
   // trees
-  {const n=HI?900:420;const r=mulberry32(301);const cg=new THREE.IcosahedronGeometry(1,1);const p=cg.attributes.position;for(let i=0;i<p.count;i++){const s=0.82+hash2(p.getX(i)*3,p.getY(i)*5+p.getZ(i))*0.36;p.setXYZ(i,p.getX(i)*s,p.getY(i)*s,p.getZ(i)*s)}cg.computeVertexNormals();
-    const crowns=new THREE.InstancedMesh(cg,new THREE.MeshStandardMaterial({color:0xffffff,roughness:.95,envMapIntensity:.7}),n);
+  {const n=HI?900:420;const r=mulberry32(301);const cg=treeCrownGeo();
+    const crowns=new THREE.InstancedMesh(cg,new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.95,envMapIntensity:.7}),n);
     const trunks=new THREE.InstancedMesh(new THREE.CylinderGeometry(.18,.25,1,5),M(0x4a3b2c,{roughness:1}),n);const d=new THREE.Object3D();const col=new THREE.Color();
     for(let i=0;i<n;i++){let x,z;const band=r();
       if(band<.42){x=(r()-.5)*1800;z=280+r()*160+Math.sin(x*0.01)*30}else if(band<.8){x=(r()-.5)*1800;z=-(220+r()*200)+Math.sin(x*0.013)*25}else{x=(r()<.5?-1:1)*(560+r()*300);z=(r()-.5)*500}
@@ -1048,6 +1076,32 @@ const heapGeo=new THREE.ConeGeometry(2.2,1.4,24,6);{const p=heapGeo.attributes.p
 const gravTex=TEX.gravel.clone();gravTex.needsUpdate=true;gravTex.repeat.set(3,1.5);
 const GRAVEL_MAT=new THREE.MeshStandardMaterial({map:gravTex,normalMap:TEX.gravelN,roughness:.95,envMapIntensity:.5});
 const heap=new THREE.Mesh(heapGeo,GRAVEL_MAT);heap.castShadow=true;heap.receiveShadow=true;scene.add(heap);
+// the site gets dirty while machines work: soil dropped around the cut and muddy tyre tracks toward the
+// staging area build up during excavation and backfill, and mostly disappear with the FOD sweep
+const DIRT_PAD={x:9,zN:9,zS:18};
+const siteDirt=new THREE.Mesh(new THREE.PlaneGeometry(1,1).rotateX(-PI/2),new THREE.MeshStandardMaterial({transparent:true,depthWrite:false,roughness:1,metalness:0,envMapIntensity:.3,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3,opacity:0}));
+siteDirt.receiveShadow=true;siteDirt.raycast=()=>{};siteDirt.renderOrder=1;siteDirt.visible=false;scene.add(siteDirt);
+function buildSiteDirt(){
+  const S=SC.S,W=2*(S+DIRT_PAD.x),Dp=S+DIRT_PAD.zN+S+DIRT_PAD.zS,px=512/W;const r=mulberry32(77+Math.round(S*10));
+  const old=siteDirt.material.map;
+  const tex=canvasTex((x,w,h)=>{
+    const X=v=>(v+W/2)*px,Z=v=>(v+S+DIRT_PAD.zN)*px*(h/(Dp*px)); // world (x,z) -> canvas; canvas top = far side (-z)
+    x.clearRect(0,0,w,h);x.lineCap='round';
+    // tyre tracks: pairs of wavy streaks leaving the cut toward the staging area (+z), fading with distance
+    for(let n=0;n<14;n++){const x0=(r()-.5)*2*S*0.9,gauge=1.7+r()*0.6,drift=(r()-.5)*6;
+      for(const side of [-1,1]){x.beginPath();for(let k=0;k<=24;k++){const f=k/24;const zz=S*0.6+f*(S+DIRT_PAD.zS-2);const xx=x0+side*gauge/2+drift*f*f+Math.sin(f*5+n)*0.4;
+          if(k)x.lineTo(X(xx),Z(zz));else x.moveTo(X(xx),Z(zz))}
+        const g=x.createLinearGradient(0,Z(S*0.6),0,Z(S+DIRT_PAD.zS));g.addColorStop(0,'rgba(78,60,42,0.55)');g.addColorStop(1,'rgba(78,60,42,0)');
+        x.strokeStyle=g;x.lineWidth=(0.38+r()*0.12)*px;x.stroke()}}
+    // spilled soil clods and stains around the cut edge
+    for(let n=0;n<420;n++){const a=r()*PI*2,d=S+r()*r()*6.5;const xx=Math.cos(a)*d*(1+r()*0.2),zz=Math.sin(a)*d;
+      const rad=(0.08+r()*r()*0.55)*px;x.fillStyle=`rgba(${70+r()*30|0},${54+r()*22|0},${38+r()*16|0},${0.25+r()*0.5})`;x.beginPath();x.arc(X(xx),Z(zz),rad,0,PI*2);x.fill()}
+    // keep the cut itself clean (that area is drawn by the patch)
+    x.clearRect(X(-S),Z(-S),2*S*px,2*S*px*(h/(Dp*px)))
+  },512,Math.round(512*Dp/W),true);tex.wrapS=tex.wrapT=THREE.ClampToEdgeWrapping;
+  siteDirt.material.map=tex;siteDirt.material.needsUpdate=true;if(old)old.dispose();
+  siteDirt.scale.set(W,1,Dp);siteDirt.position.set(0,0.012,(DIRT_PAD.zS-DIRT_PAD.zN)/2)}
+function updateSiteDirt(){const a=clamp(ST.exc*0.85+ST.fill*0.3,0,1)*(1-0.85*clamp(ST.sweep,0,1));siteDirt.material.opacity=a*0.9;siteDirt.visible=a>0.01}
 
 // ---------- particle dust (real-time) ----------
 const PN=HI?520:220;
@@ -1277,12 +1331,16 @@ function buildGltf(opt){const g=new THREE.Group();const o={g,wheels:[],gltfNodes
     (opt.wheels||[]).forEach(n=>{const w=find(n);if(w)o.wheels.push({m:w,r:opt.wheelR||0.5})});
     if(g.userData.eq)g.traverse(m=>{m.userData.eq=g.userData.eq});kick()},undefined,err=>{console.warn('3D 모델을 불러오지 못했습니다',opt.url,err)});
   return o}
+const CSH_GEO=new THREE.PlaneGeometry(1,1).rotateX(-PI/2);
+const CSH_TEX=(()=>{const t=canvasTex((x,w,h)=>{const g=x.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);g.addColorStop(0,'rgba(0,0,0,0.9)');g.addColorStop(0.5,'rgba(0,0,0,0.55)');g.addColorStop(0.8,'rgba(0,0,0,0.18)');g.addColorStop(1,'rgba(0,0,0,0)');x.fillStyle=g;x.fillRect(0,0,w,h)},128,128,false);t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping;return t})();
 const builders={eod:buildEOD,loader:buildLoader,dump:buildDump,saw:buildSaw,excavator:buildExcavator,roller:buildRoller,mixer:buildMixer,sweeper:buildSweeper,painter:buildPainter,jet:buildJet,
   person:opt=>buildFigure(new THREE.MeshStandardMaterial({color:C(opt.color),roughness:.7,emissive:C(opt.color).multiplyScalar(.12),envMapIntensity:.6})),
   bar:buildBar,box:buildBoxProp,cone:buildCone,barrier:buildBarrier,light:buildLight,gltf:buildGltf};
 ACTORS.forEach(e=>{const m=e.model;const opt=Object.assign({},m,{color:hex(m.color)});const o=(builders[m.base]||buildBoxProp)(opt);
   e.o=o;e.g=o.g;e.wheels=o.wheels||[];e.prev=null;e.spd=0;e.work=0;e.pos={x:e.park.x,y:0,z:e.park.z,a:e.park.a,mv:false,rv:false};e.path=[];e.tracks=[];e.vis=[];e.face=[];
   if(m.scale&&m.scale!==1)o.g.scale.setScalar(m.scale);
+  o.g.rotation.order='YZX'; // heading, then pitch, then roll about the machine's own forward axis
+  if(e.kind==='equipment'||e.kind==='person')e.csh=contactShadow(o.g,e.kind==='person'?0.45:0.72);
   if(e.kind==='equipment'){o.g.userData.eq=e.id;o.g.traverse(x=>{x.userData.eq=e.id})}
   if(e.kind==='person')o.g.traverse(x=>{if(x.isMesh)x.castShadow=true});
   if(e.hideIdle)o.g.visible=false;scene.add(o.g)});
@@ -1290,6 +1348,14 @@ const AIR=ACTORS.filter(a=>a.kind==='aircraft');
 const FRESH_MAT=new THREE.MeshStandardMaterial({color:C(0x8a8c86),map:TEX.fresh,roughness:.25,metalness:0,envMapIntensity:.9});
 const stream=new THREE.Mesh(new THREE.CylinderGeometry(0.13,0.22,1,12),FRESH_MAT);stream.visible=false;scene.add(stream);
 const selRing=new THREE.Mesh(new THREE.RingGeometry(4.6,5.0,64),new THREE.MeshBasicMaterial({color:C(0xf0b429),transparent:true,opacity:.9,side:THREE.DoubleSide,depthWrite:false,toneMapped:false}));selRing.rotation.x=-PI/2;selRing.visible=false;scene.add(selRing);
+
+// soft dark patch under a machine or person where sunlight and sky light are blocked (contact shadow / ambient occlusion)
+function contactShadow(g,alpha){
+  g.updateMatrixWorld(true);const bb=new THREE.Box3().setFromObject(g);if(bb.isEmpty())return null;
+  const sx=Math.max(0.6,bb.max.x-bb.min.x),sz=Math.max(0.6,bb.max.z-bb.min.z);
+  const m=new THREE.Mesh(CSH_GEO,new THREE.MeshBasicMaterial({map:CSH_TEX,transparent:true,depthWrite:false,opacity:alpha,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}));
+  m.scale.set(sx*1.18,1,sz*1.3);m.position.set((bb.min.x+bb.max.x)/2,0,(bb.min.z+bb.max.z)/2);m.raycast=()=>{};m.renderOrder=1;
+  const grp=new THREE.Group();grp.add(m);grp.userData.alpha=alpha;scene.add(grp);return grp}
 
 // ---------- paths & action tracks (built from scenario.json) ----------
 const D2R=PI/180;
@@ -1503,7 +1569,7 @@ function select(k,focus){selected=k;const e=EQ[k];$('eqCard').hidden=false;$('eq
 $('eqClose').onclick=()=>{selected=null;follow=false;$('eqCard').hidden=true};
 $('eqFollow').onclick=()=>{follow=!follow;if(follow)setAuto(false);$('eqFollow').classList.toggle('on',follow)};
 
-function setScenario(key){SC=makeScenario(key);precomputePatch();buildDebris();buildTracks();applyPropSizes();buildDims();renderDims();lastKey='';kick();
+function setScenario(key){SC=makeScenario(key);precomputePatch();buildDebris();buildSiteDirt();buildTracks();applyPropSizes();buildDims();renderDims();lastKey='';kick();
   document.querySelectorAll('#sizeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.size===key))}
 document.querySelectorAll('#sizeSeg button').forEach(b=>b.onclick=()=>setScenario(b.dataset.size));
 document.querySelectorAll('#speedSeg button').forEach(b=>b.onclick=()=>{speed=+b.dataset.sp;document.querySelectorAll('#speedSeg button').forEach(x=>x.classList.toggle('on',x===b))});
@@ -1823,6 +1889,23 @@ function runEmit(e,tr,c,dt){const p=e.pos;
   const sz=tr.size||[0.6,3];
   emit(_wo.x,y,_wo.z+(tr.zJitter?(Math.random()-.5)*tr.zJitter:0),{s0:sz[0],s1:sz[1],life:tr.life||2,a:tr.alpha!==undefined?tr.alpha:0.3,vy:tr.rise||0,vx:tr.vx||0,spread:tr.spread!==undefined?tr.spread:1,jit:tr.jitter,col:hexRGB(tr.color||'#998a73')})}
 const EMITS=[];
+// weight transfer: the body squats when pulling away, dips when braking and leans out of turns, then rocks
+// back on its suspension. Targets come from the path itself (so scrubbing is exact); a damped spring
+// adds the overshoot while playing. Idle engines add a faint shake.
+const HEAVY={excavator:.45,roller:.5,mixer:.8,dump:.8};
+function bodyDynamics(e,p,dt,live){
+  const h=0.15,k=HEAVY[e.model.base]||1;
+  const A=pose(e.path,t-2*h),B=pose(e.path,t),Cc=pose(e.path,t+2*h);
+  const fx=Math.cos(p.a),fz=-Math.sin(p.a);
+  const v0=((B.x-A.x)*fx+(B.z-A.z)*fz)/(2*h),v1=((Cc.x-B.x)*fx+(Cc.z-B.z)*fz)/(2*h);
+  const acc=(v1-v0)/(2*h),yaw=((Cc.a-A.a+3*PI)%(2*PI)-PI)/(4*h),vel=(v0+v1)/2;
+  const tp=clamp(acc*0.0018*k,-0.014,0.014),tr=clamp(vel*yaw*0.0035*k,-0.016,0.016);
+  const d=e.dyn||(e.dyn={p:tp,pv:0,r:tr,rv:0});const step=dt*speed;
+  if(!live||step<=0||step>0.25){d.p=tp;d.r=tr;d.pv=d.rv=0}
+  else{const w=8.5,z=0.45;for(let s=step;s>1e-6;s-=1/120){const q=Math.min(s,1/120);
+    d.pv+=(w*w*(tp-d.p)-2*z*w*d.pv)*q;d.p+=d.pv*q;d.rv+=(w*w*(tr-d.r)-2*z*w*d.rv)*q;d.r+=d.rv*q}}
+  e.g.rotation.z+=d.p;e.g.rotation.x+=d.r;
+  if(live&&(p.mv||e.work>0)){const n=performance.now()*0.001;e.g.position.y+=(Math.sin(n*151)+Math.sin(n*97.3)*0.6)*0.0022*(HEAVY[e.model.base]?1.4:1)}}
 function updateEquipment(dt){
   const live=playing&&!scrubbing;const i=phaseAt(t);const {S}=SC;const dusty=!!(PH[i]&&PH[i].dust);let streamOn=null;EMITS.length=0;
   ACTORS.forEach(e=>{const p=pose(e.path,t);e.pos=p;const o=e.o;
@@ -1840,6 +1923,8 @@ function updateEquipment(dt){
     for(const j in js){const tr=driven[j];if(tr){setJoint(e,j,keysAt(tr.keys,tr._c,tr.ease||'smooth'),tr);e.work=Math.max(e.work,tr.work!==undefined?tr.work:1)}else setJoint(e,j,js[j].rest||0)}
     if(CORE.MODELS[e.model.base]&&CORE.MODELS[e.model.base].autoArm&&e.model.autoArm!==false&&!driven.arm&&!driven.bucket){ // loader: arm follows driving
       if(e.armCur===undefined)e.armCur=-0.1;const tgt=p.mv?(p.rv?0.25:-0.44):-0.1;e.armCur+=(tgt-e.armCur)*Math.min(1,dt*3+(scrubbing?1:0));o.arm.rotation.z=e.armCur;o.bucket.rotation.z=-e.armCur*0.9+(p.rv?0.35:0)}
+    if(e.kind==='equipment')bodyDynamics(e,p,dt,live);
+    if(e.csh){const c=e.csh;c.visible=e.g.visible;if(c.visible){const gy=groundAt(p.x,p.z);c.position.set(p.x,gy+0.025,p.z);c.rotation.y=p.a;c.children[0].material.opacity=c.userData.alpha*clamp(1-(e.g.position.y-gy)/2.5,0,1)}}
     const shows={};CORE.showsOf(e).forEach(k=>{shows[k]=false});let poseNow=null;
     for(const tr of e.tracks){if(tr.type==='joint')continue;const c=trackPos(tr,t);if(c===null)continue;
       if(tr.type==='spin'){if(playing){let d=(tr.rpm||0)*PI/30*dt*speed;if(tr.followDir&&p.rv)d=-d;const f=SPIN[tr.joint];if(f)f(o,d);else{const n=o.gltfSpins&&o.gltfSpins[tr.joint];if(n)n.node.rotation[n.axis]+=d}}e.work=Math.max(e.work,tr.work!==undefined?tr.work:1)}
@@ -1938,6 +2023,7 @@ window.RADR_EDIT={
   cancelPick:()=>{EDIT.pick=null;renderer.domElement.style.cursor=''},
   camera:()=>{const tg=controls.target;return {x:+tg.x.toFixed(1),z:+tg.z.toFixed(1),d:+camera.position.distanceTo(tg).toFixed(1)}},
   showPath,onSelect:cb=>{EDIT.onSelect=cb},vars:()=>Object.assign({},SCV),
+  actorPose:id=>{const e=ACT[id];if(!e)return null;const g=e.g;return {x:g.position.x,y:g.position.y,z:g.position.z,heading:g.rotation.y,pitch:g.rotation.z,roll:g.rotation.x,visible:g.visible,shadow:!!(e.csh&&e.csh.visible)}},
   focus:id=>{const e=ACT[id];if(!e)return;const p=e.g.position;camTo(p.x-14,10,p.z+16,p.x,0,p.z)},
   autoCam:on=>setAuto(on),
   handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag,
@@ -1961,7 +2047,7 @@ function frame(now){const dt=Math.min(0.1,(now-last)/1000);last=now;
   computeState(t);
   const key=[SC.key,ST.blast,ST.cut,ST.exc,ST.fill,ST.comp,ST.conc,ST.cure,ST.mark,sectionOn].map(v=>typeof v==='number'?v.toFixed(3):v).join('|');
   if(key!==lastKey){lastKey=key;updatePatch();kick()}
-  updateDebris(t);updateFx(t);updateEquipment(dt);updateDims();updateCamera(dt);controls.update();updateViewOffset(dt);updateLabels();updateUI();
+  updateDebris(t);updateFx(t);updateSiteDirt();updateEquipment(dt);updateDims();updateCamera(dt);controls.update();updateViewOffset(dt);updateLabels();updateUI();
   const alive=updParticles(dt);trackLearning(dt);qTimer();updateAudio(dt);
   const fx=t>T_BLAST&&t<T_BLAST+16;
   if(playing||camAnim||alive>0||fx||now-lastAct<1800||frames<3){updateSun();renderer.render(scene,camera);frames++;
