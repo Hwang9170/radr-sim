@@ -447,6 +447,7 @@ td .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:
 
 <script src="../vendor/three/three.min.js"></script>
 <script src="../vendor/three/OrbitControls.js"></script>
+<script src="../vendor/three/TransformControls.js"></script>
 <script src="../vendor/three/Sky.js"></script>
 <script src="../vendor/three/RoundedBoxGeometry.js"></script>
 <script src="../vendor/three/GLTFLoader.js"></script>
@@ -2115,6 +2116,26 @@ scene.add(pathGrp);scene.add(hndGrp);scene.add(ghost);
 function applyData(d){DATA=d;loadPhases();(d.actors||[]).forEach(a=>{const e=ACT[a.id];if(e)actorMeta(e,a)});for(const k in JDEF)delete JDEF[k];
   actorLabels();loadQuiz();resolveKB();watched=new Float32Array(PH.length);buildPhaseUI();buildTracks();applyPropSizes();curPhase=-1;lastKey='';if(t>TT)t=TT;renderLvl();
   if(mode==='quiz')quizIntro();kick()}
+// ---------- editor gizmo (Blender-style move / rotate / scale handles on one target) ----------
+// The gizmo drives a stand-in object; the editor turns its position/heading/scale into scenario values.
+let GZ=null,gzProxy=null,gzCb=null,gzS0=null;
+function gzRead(){const r=gzProxy.rotation.y/D2R;const s=gzProxy.scale;const d=[s.x,s.y,s.z].map(v=>Math.abs(Math.log(v/gzS0)));const k=d.indexOf(Math.max(...d));
+  return {x:+gzProxy.position.x.toFixed(3),z:+gzProxy.position.z.toFixed(3),a:Math.round(((r%360)+540)%360-180),scale:+[s.x,s.y,s.z][k].toFixed(3)}}
+function gizmo(opt,cb){
+  if(!opt){if(GZ){GZ.detach();GZ.visible=false}gzCb=null;kick();return}
+  if(!GZ){GZ=new THREE.TransformControls(camera,renderer.domElement);GZ.setSize(1.05);scene.add(GZ);gzProxy=new THREE.Object3D();scene.add(gzProxy);
+    GZ.addEventListener('dragging-changed',ev=>{controls.enabled=!ev.value;GZ.userData.drag=ev.value;if(gzCb)gzCb(gzRead(),ev.value?'start':'end');kick()});
+    GZ.addEventListener('objectChange',()=>{if(gzProxy.position.y!==gzProxy.userData.y)gzProxy.position.y=gzProxy.userData.y;if(gzCb&&GZ.userData.drag)gzCb(gzRead(),'move');kick()});
+    GZ.addEventListener('change',kick)}
+  if(GZ.userData.drag)return; // never move the target under the user's hand
+  gzCb=cb;const y=groundAt(opt.x,opt.z)+(opt.y||0);gzProxy.userData.y=y;gzProxy.position.set(opt.x,y,opt.z);gzProxy.rotation.set(0,(opt.a||0)*D2R,0);gzS0=opt.scale||1;gzProxy.scale.setScalar(gzS0);
+  const mode=opt.mode||'translate';GZ.attach(gzProxy);GZ.visible=true;GZ.setMode(mode);GZ.setSpace(mode==='scale'?'local':'world');
+  GZ.showX=mode!=='rotate';GZ.showZ=mode!=='rotate';GZ.showY=mode!=='translate';
+  GZ.setTranslationSnap(opt.snap||null);GZ.setRotationSnap(opt.snap?15*D2R:null);GZ.setScaleSnap(opt.snap?0.05:null);kick()}
+// screen point of a gizmo handle (the handles flip toward the viewer, so the picker itself is measured)
+function gizmoScreen(axis){if(!GZ||!GZ.visible)return null;GZ.updateMatrixWorld(true);const giz=GZ.children.find(c=>c.picker);
+  const m=giz&&giz.picker[GZ.getMode()].children.find(c=>c.name===String(axis).toUpperCase());if(!m)return null;
+  const v=new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3()).project(camera);return {x:(v.x*.5+.5)*W,y:(-v.y*.5+.5)*H}}
 window.RADR_EDIT={
   apply:applyData,
   seek:(i,u)=>{setPlay(false);t=PH[i]?PH[i].s+PH[i].d*clamp(u||0,0,0.9999):0;lastKey='';if(autoCam)camSnap=true;kick()},
@@ -2130,7 +2151,8 @@ window.RADR_EDIT={
   focus:id=>{const e=ACT[id];if(!e)return;const p=e.g.position;camTo(p.x-14,10,p.z+16,p.x,0,p.z)},
   closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*8-fz*6,4.2,p.z+fz*8+fx*6);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
   autoCam:on=>setAuto(on),
-  handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag,
+  handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag||!!(GZ&&GZ.userData.drag),
+  gizmo:(opt,cb)=>gizmo(opt,cb),gizmoState:()=>GZ&&GZ.visible?Object.assign({mode:GZ.getMode()},gzRead()):null,gizmoScreen,
   onDbl:cb=>{EDIT.onDbl=cb},onKey:cb=>{EDIT.onKey=cb},
   screenToGround:(x,y)=>{const r=renderer.domElement.getBoundingClientRect();const g=groundFromClient(r.left+x,r.top+y);return g?{x:+snapV(g.x).toFixed(2),z:+snapV(g.z).toFixed(2)}:null},
   ghost:(p)=>{ghost.visible=!!p;if(p)ghost.position.set(p.x,0.05,p.z);kick()},
