@@ -18,7 +18,7 @@ jobs:
     env:
       BASE_URL: https://hwang9170.github.io/radr-sim/
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 페이지와 외부 라이브러리 응답 확인
         run: |
           set -e
@@ -28,9 +28,9 @@ jobs:
                    https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$u"); echo "$code $u"; [ "$code" = 200 ]
           done
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
