@@ -429,6 +429,7 @@ td .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:
     <div class="grp seg"><span class="k">설정</span>
       <button id="tgSound" class="on" title="소리 켜기/끄기 (M)">소리</button>
       <button id="tgQ" title="그래픽 품질 (바꾸면 새로고침)">화질 자동</button>
+      <button id="tgT" title="주간 / 야간 작업 (바꾸면 새로고침)">야간 작업</button>
     </div>
     <div class="grp seg"><span class="k">창</span>
       <button id="tgPhases" class="on" title="작업 절차 창 (P)">절차</button>
@@ -476,6 +477,8 @@ const SMALL=Math.min(screen.width,screen.height)<760;
 const QPREF=store.get('radr.q','auto');
 const QUAL=QPREF==='auto'?((COARSE||SMALL)?'low':'high'):QPREF;
 const HI=QUAL==='high';
+// night operations: ?time=night or the 「야간 작업」 button (saved per browser)
+const NIGHT=(new URLSearchParams(location.search).get('time')||store.get('radr.tod','day'))==='night';
 
 // ---------- scenario ----------
 const SIZES={
@@ -557,6 +560,25 @@ scene.add(sun);scene.add(sun.target);
   const gnd=new THREE.Mesh(new THREE.CircleGeometry(40,16),new THREE.MeshBasicMaterial({color:C(0x5f604c)}));gnd.rotation.x=-PI/2;gnd.position.y=-2;es.add(gnd);
   scene.environment=pm.fromScene(es,0.02,0.1,200).texture;pm.dispose();
 }
+if(NIGHT){
+  sky.visible=false;scene.add(nightDome(6000));
+  scene.fog.color.copy(C(0x0b1018));scene.fog.density=0.0019;
+  hemi.color.copy(C(0x41557a));hemi.groundColor.copy(C(0x15130f));hemi.intensity=0.16;
+  sun.color.copy(C(0xa3b8de));sun.intensity=0.38; // moonlight, still casting soft shadows
+  renderer.toneMappingExposure=0.85;
+  const pm=new THREE.PMREMGenerator(renderer);const es=new THREE.Scene();es.add(nightDome(50,true));
+  scene.environment=pm.fromScene(es,0.02,0.1,200).texture;pm.dispose();
+}
+// dark sky dome: faint glow at the horizon, deep blue overhead, stars
+function nightDome(r,noStars){const g=new THREE.SphereGeometry(r,32,16);const p=g.attributes.position;const col=[];
+  const hz=C(0x1b2436),zen=C(0x03060c),low=C(0x0a0c0f),c=new THREE.Color();
+  for(let i=0;i<p.count;i++){const y=p.getY(i)/r;if(y<0)c.copy(low);else c.copy(hz).lerp(zen,Math.pow(y,0.45));col.push(c.r,c.g,c.b)}
+  g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+  const grp=new THREE.Group();grp.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.BackSide,fog:false,depthWrite:false,toneMapped:false})));
+  if(!noStars){const n=HI?2200:1100,pos=[],rr=mulberry32(909);for(let i=0;i<n;i++){const a=rr()*PI*2,y=0.06+rr()*0.94,h=Math.sqrt(1-y*y);pos.push(Math.cos(a)*h*r*0.95,y*r*0.95,Math.sin(a)*h*r*0.95)}
+    const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    grp.add(new THREE.Points(sg,new THREE.PointsMaterial({color:0xdfe6ff,size:HI?1.6:1.2,sizeAttenuation:false,fog:false,transparent:true,opacity:0.8,depthWrite:false})))}
+  return grp}
 let shExt=50;
 function updateSun(){const tg=controls.target;const d=camera.position.distanceTo(tg);
   const ext=clamp(Math.ceil(d*0.9/10)*10,30,110);
@@ -742,6 +764,7 @@ function bucketMat(){return addDirt(new THREE.MeshStandardMaterial({color:C(0x3c
 const LAMP=new THREE.MeshStandardMaterial({color:C(0xfff7e8),emissive:C(0xfff0d0),emissiveIntensity:.5,roughness:.1,metalness:.2});
 const TAIL=new THREE.MeshStandardMaterial({color:C(0x8a1010),emissive:C(0xc01818),emissiveIntensity:.35,roughness:.2});
 const AMBER=new THREE.MeshStandardMaterial({color:C(0xffa000),emissive:C(0xff9000),emissiveIntensity:.8,roughness:.3,transparent:true,opacity:.92});
+if(NIGHT){LAMP.emissiveIntensity=4;TAIL.emissiveIntensity=2.2;AMBER.emissiveIntensity=3}
 const SEAT=M(0x262626,{roughness:.9});
 function tireGeo(r,w){const V=THREE.Vector2;const rw=r*0.6,hw=w/2,sh=Math.min(w*0.3,r*0.22);const pts=[new V(rw,-hw+0.01),new V(r-sh,-hw)];
   for(let i=1;i<=4;i++){const a=-PI/2+i/4*PI/2;pts.push(new V(r-sh+Math.cos(a)*sh,-hw+sh+Math.sin(a)*sh))}
@@ -1133,9 +1156,9 @@ const ptGeo=new THREE.BufferGeometry();
 const ptP=new Float32Array(PN*3),ptS=new Float32Array(PN),ptA=new Float32Array(PN),ptC=new Float32Array(PN*3),ptR=new Float32Array(PN);
 ptGeo.setAttribute('position',new THREE.BufferAttribute(ptP,3));ptGeo.setAttribute('aSize',new THREE.BufferAttribute(ptS,1));ptGeo.setAttribute('aAlpha',new THREE.BufferAttribute(ptA,1));
 ptGeo.setAttribute('aCol',new THREE.BufferAttribute(ptC,3));ptGeo.setAttribute('aRot',new THREE.BufferAttribute(ptR,1));
-const ptMat=new THREE.ShaderMaterial({uniforms:{tex:{value:TEX.puff},uScale:{value:600}},transparent:true,depthWrite:false,
+const ptMat=new THREE.ShaderMaterial({uniforms:{tex:{value:TEX.puff},uScale:{value:600},uLight:{value:NIGHT?0.22:1}},transparent:true,depthWrite:false,
   vertexShader:'attribute float aSize,aAlpha,aRot;attribute vec3 aCol;varying float vA,vR;varying vec3 vC;uniform float uScale;void main(){vA=aAlpha;vR=aRot;vC=aCol;vec4 mv=modelViewMatrix*vec4(position,1.);gl_PointSize=aSize*uScale/max(0.6,-mv.z);gl_Position=projectionMatrix*mv;}',
-  fragmentShader:'uniform sampler2D tex;varying float vA,vR;varying vec3 vC;void main(){vec2 p=gl_PointCoord-.5;float c=cos(vR),s=sin(vR);p=mat2(c,-s,s,c)*p+.5;float a=texture2D(tex,p).a*vA;if(a<0.003)discard;gl_FragColor=vec4(vC,a);}'});
+  fragmentShader:'uniform sampler2D tex;uniform float uLight;varying float vA,vR;varying vec3 vC;void main(){vec2 p=gl_PointCoord-.5;float c=cos(vR),s=sin(vR);p=mat2(c,-s,s,c)*p+.5;float a=texture2D(tex,p).a*vA;if(a<0.003)discard;gl_FragColor=vec4(vC*uLight,a);}'});
 const ptMesh=new THREE.Points(ptGeo,ptMat);ptMesh.frustumCulled=false;ptMesh.renderOrder=5;scene.add(ptMesh);
 let pCursor=0;
 function emit(x,y,z,o){for(let n=0;n<PN;n++){pCursor=(pCursor+1)%PN;if(parts[pCursor].life<=0)break}
@@ -1369,6 +1392,30 @@ ACTORS.forEach(e=>{const m=e.model;const opt=Object.assign({},m,{color:hex(m.col
   if(e.kind==='person')o.g.traverse(x=>{if(x.isMesh)x.castShadow=true});
   if(e.hideIdle)o.g.visible=false;scene.add(o.g)});
 const AIR=ACTORS.filter(a=>a.kind==='aircraft');
+const NIGHT_RIG=NIGHT?(()=>{
+  // four portable light towers around the work site, each with a spot light aimed at the crater
+  const towers=[];
+  for(let k=0;k<4;k++){const o=buildLight({color:0xe0a526});o.mast.position.y=6;o.lampMat.emissiveIntensity=3.5;
+    o.g.traverse(m=>{if(m.isMesh){m.castShadow=true;m.receiveShadow=true}});scene.add(o.g);
+    const sp=new THREE.SpotLight(C(0xfff0d8),2.4,80,0.72,0.65,1.3);
+    // no spot-light shadows: each one adds shader varyings, and together with the moon's shadow and the
+    // grime they exceed the limit of many GPUs (the whole scene then fails to compile)
+    scene.add(sp,sp.target);towers.push({o,sp})}
+  // runway edge lights every 30 m
+  const n=Math.round(RW_LEN/30)+1;const edge=new THREE.InstancedMesh(new THREE.SphereGeometry(0.16,8,6),new THREE.MeshBasicMaterial({color:0xfff1c4,toneMapped:false}),n*2);
+  const d=new THREE.Object3D();let i=0;for(let k=0;k<n;k++)for(const sz of [-1,1]){d.position.set(-RW_LEN/2+k*30,0.25,sz*(RW_HALF+0.6));d.updateMatrix();edge.setMatrixAt(i++,d.matrix)}
+  edge.raycast=()=>{};scene.add(edge);
+  // headlight pools on the ground in front of each machine
+  const pool=canvasTex((x,w,h)=>{const g=x.createRadialGradient(w*0.2,h/2,0,w*0.45,h/2,w*0.55);g.addColorStop(0,'rgba(255,236,200,0.9)');g.addColorStop(0.5,'rgba(255,230,190,0.35)');g.addColorStop(1,'rgba(255,230,190,0)');x.fillStyle=g;x.fillRect(0,0,w,h)},128,64,false);
+  pool.wrapS=pool.wrapT=THREE.ClampToEdgeWrapping;
+  ACTORS.forEach(e=>{if(e.kind!=='equipment')return;e.g.updateMatrixWorld(true);const bb=new THREE.Box3().setFromObject(e.g);const len=bb.max.x-bb.min.x,wid=bb.max.z-bb.min.z;
+    const m=new THREE.Mesh(CSH_GEO,new THREE.MeshBasicMaterial({map:pool,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,opacity:0.38,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-5,polygonOffsetUnits:-5}));
+    m.scale.set(9,1,Math.max(4,wid*1.9));m.position.set(bb.max.x+4.2,0.05,(bb.min.z+bb.max.z)/2);m.raycast=()=>{};m.renderOrder=2;e.g.add(m)});
+  return {towers}})():null;
+function placeNightRig(){if(!NIGHT_RIG)return;const S=SC.S;
+  [[-1,-1,9],[1,-1,9],[-1,1,14],[1,1,14]].forEach(([sx,sz,off],k)=>{const t=NIGHT_RIG.towers[k];const x=sx*(S+off),z=sz*(S+8);
+    t.o.g.position.set(x,0,z);t.o.g.rotation.y=Math.atan2(z,-x);
+    t.sp.position.set(x*0.98,8.8,z*0.98);t.sp.target.position.set(0,0,0)})}
 const FRESH_MAT=new THREE.MeshStandardMaterial({color:C(0x8a8c86),map:TEX.fresh,roughness:.25,metalness:0,envMapIntensity:.9});
 const stream=new THREE.Mesh(new THREE.CylinderGeometry(0.13,0.22,1,12),FRESH_MAT);stream.visible=false;scene.add(stream);
 const selRing=new THREE.Mesh(new THREE.RingGeometry(4.6,5.0,64),new THREE.MeshBasicMaterial({color:C(0xf0b429),transparent:true,opacity:.9,side:THREE.DoubleSide,depthWrite:false,toneMapped:false}));selRing.rotation.x=-PI/2;selRing.visible=false;scene.add(selRing);
@@ -1593,7 +1640,7 @@ function select(k,focus){selected=k;const e=EQ[k];$('eqCard').hidden=false;$('eq
 $('eqClose').onclick=()=>{selected=null;follow=false;$('eqCard').hidden=true};
 $('eqFollow').onclick=()=>{follow=!follow;if(follow)setAuto(false);$('eqFollow').classList.toggle('on',follow)};
 
-function setScenario(key){SC=makeScenario(key);precomputePatch();buildDebris();buildSiteDirt();buildTracks();applyPropSizes();buildDims();renderDims();lastKey='';kick();
+function setScenario(key){SC=makeScenario(key);precomputePatch();buildDebris();buildSiteDirt();placeNightRig();buildTracks();applyPropSizes();buildDims();renderDims();lastKey='';kick();
   document.querySelectorAll('#sizeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.size===key))}
 document.querySelectorAll('#sizeSeg button').forEach(b=>b.onclick=()=>setScenario(b.dataset.size));
 document.querySelectorAll('#speedSeg button').forEach(b=>b.onclick=()=>{speed=+b.dataset.sp;document.querySelectorAll('#speedSeg button').forEach(x=>x.classList.toggle('on',x===b))});
@@ -1616,6 +1663,8 @@ $('tgLabels').onclick=e=>{showLabels=!showLabels;e.currentTarget.classList.toggl
 $('tgSound').classList.toggle('on',SND.on);$('tgSound').onclick=()=>{audioInit();setSound(!SND.on)};
 const QLBL={auto:'화질 자동',high:'화질 고',low:'화질 저'};$('tgQ').textContent=QLBL[QPREF]+(QPREF==='auto'?(HI?'(고)':'(저)'):'');
 $('tgQ').onclick=()=>{const nx={auto:'high',high:'low',low:'auto'}[QPREF];store.set('radr.q',nx);location.reload()};
+$('tgT').textContent=NIGHT?'주간으로':'야간 작업';$('tgT').classList.toggle('on',NIGHT);
+$('tgT').onclick=()=>{store.set('radr.tod',NIGHT?'day':'night');const u=new URL(location.href);u.searchParams.delete('time');location.replace(u.href)};
 // ---------- panel toggles ----------
 function setPanel(name,on){BODY.classList.toggle('no-'+name,!on);
   const b={phases:'tgPhases',info:'tgInfo'}[name];if(b)$(b).classList.toggle('on',on);
