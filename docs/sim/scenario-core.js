@@ -289,6 +289,56 @@
     return parts.join(' · ') + ' 수정';
   }
 
-  const api = { MODELS, KINDS, POSES, ACTIONS, EFFECTS, METERS, EASES, VARS, FUNCS, COMMON_JOINTS, jointsOf, spinsOf, showsOf, evalExpr, craterVars, validate, format, diff, diffSummary };
+  // ---------- connect a 3D model's parts by their names (Blender object names) ----------
+  // nodes: part names in file order (parents first); parents: {name: parentName}; base: the built-in model it replaces.
+  // Joints keep the built-in names so existing animations keep working; parts that are not found stay unlinked.
+  const RIG = {
+    swing: [/swing|turret|upper_?(body|frame|structure)?|revolv|superstructure|선회|상부/],
+    boom: [/boom|붐/],
+    arm: [/(^|[^a-z])(arm|stick|dipper)([^a-z]|$)|암|스틱/],
+    bucket: [/bucket|shovel|버킷/],
+    bed: [/(^|[^a-z])bed([^a-z]|$)|dump_?body|tipper|box_?dump|적재함/],
+    chute: [/chute|슈트/],
+    bladeY: [/blade_?(arm|lift|mount|frame)|saw_?head|head_?lift/],
+    mast: [/mast|마스트/]
+  };
+  const RIG_ALT = { loader: { arm: [/lift_?arm|loader_?arm|boom|(^|[^a-z])arm([^a-z]|$)|붐|암/] } };
+  const RIG_AXIS = { swing: 'y', chute: 'x', bladeY: 'y', mast: 'y' };
+  const SPIN_RIG = { drum: /drum|roller_?drum|드럼/, blade: /(^|[^a-z])(blade|disc|disk)([^a-z]|$)|블레이드/, brushes: /brush|브러시/ };
+  const SHOW_RIG = { beacon: /beacon|rotat\w*_?light|warning_?light|경광/, spray: /spray|nozzle|분사/ };
+  const NOT_PART = /cyl|piston|hydr|(^|[^a-z])rod([^a-z]|$)|pin([^a-z]|$)|bolt|hose|pipe|decal|shadow|collider/;
+  const WHEEL = /wheel|tire|tyre|바퀴|휠|타이어/, NOT_WHEEL = /steer|cap|arch|well|fender|guard|nut|bolt|spare/;
+  function autoRig(nodes, base, parents) {
+    nodes = (nodes || []).filter(Boolean); parents = parents || {};
+    const low = n => n.toLowerCase();
+    const tpl = (MODELS[base] && MODELS[base].joints) || {};
+    const known = !!MODELS[base] && base !== 'gltf';
+    const want = known ? Object.keys(tpl) : Object.keys(RIG).filter(k => !['bladeY', 'mast'].includes(k));
+    const used = new Set(); const pick = res => nodes.find(n => !used.has(n) && !NOT_PART.test(low(n)) && res.some(r => r.test(low(n))));
+    const joints = {}, found = [], missing = [];
+    want.forEach(k => {
+      const t = tpl[k] || { label: k, unit: 'deg', min: -90, max: 90, rest: 0 };
+      const res = (RIG_ALT[base] && RIG_ALT[base][k]) || RIG[k];
+      const node = res ? pick(res) : null; if (node) used.add(node);
+      if (node || tpl[k]) joints[k] = { label: t.label, node: node || '', axis: RIG_AXIS[k] || (t.unit === 'm' ? 'y' : 'z'), unit: t.unit === '0-1' ? 'm' : t.unit, min: t.min, max: t.max, rest: node ? 0 : t.rest };
+      (node ? found : missing).push(k);
+    });
+    // wheels: every matching part, but not one that sits inside another matching part
+    const isW = n => WHEEL.test(low(n)) && !NOT_WHEEL.test(low(n));
+    const inside = n => { let p = parents[n], guard = 0; while (p && guard++ < 64) { if (isW(p)) return true; p = parents[p] } return false };
+    const wheels = nodes.filter(n => isW(n) && !inside(n));
+    const spins = {}, shows = {};
+    (known ? MODELS[base].spins || [] : Object.keys(SPIN_RIG)).forEach(k => { const n = SPIN_RIG[k] && nodes.find(x => !used.has(x) && SPIN_RIG[k].test(low(x))); if (n) { spins[k] = { node: n, axis: 'z' }; used.add(n) } });
+    (known ? MODELS[base].shows || [] : Object.keys(SHOW_RIG)).forEach(k => { const n = SHOW_RIG[k] && nodes.find(x => !used.has(x) && SHOW_RIG[k].test(low(x))); if (n) { shows[k] = { node: n }; used.add(n) } });
+    return { joints, wheels, spins, shows, found, missing };
+  }
+  // which built-in machine a file most likely is, from its part names (for a brand-new model)
+  function guessBase(nodes) {
+    let best = 'gltf', score = 0;
+    ['excavator', 'loader', 'dump', 'mixer', 'roller', 'saw', 'sweeper'].forEach(b => { const r = autoRig(nodes, b); const sc = r.found.length * 2 + Object.keys(r.spins).length - r.missing.length * 0.5; if (sc > score) { score = sc; best = b } });
+    return best;
+  }
+
+  const api = { MODELS, KINDS, POSES, ACTIONS, EFFECTS, METERS, EASES, VARS, FUNCS, COMMON_JOINTS, jointsOf, spinsOf, showsOf, evalExpr, craterVars, validate, format, diff, diffSummary, autoRig, guessBase };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RADRCore = api;
 })(typeof self !== 'undefined' ? self : this);

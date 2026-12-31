@@ -254,3 +254,33 @@ test('Blender-style editing: gizmo drag moves, G/R/S switch, Delete/Ctrl+D, drop
   await expect.poll(() => page.evaluate(() => { const a = window.RADR_EDITOR_DATA().actors.at(-1); return a.model.base + ' ' + a.model.url + ' ' + a.name })).toBe('gltf models/real_loader.glb Real Loader');
   expect(errs).toEqual([]);
 });
+
+test('replace a built-in machine with a real 3D model: parts linked by name, animations kept', async ({ page }) => {
+  const errs = watchErrors(page);
+  await open(page);
+  page.removeAllListeners('dialog'); page.on('dialog', d => d.accept());   // "replace the selected machine?" → yes
+  await page.click('#tabs [data-tab=actors]');
+  await page.locator('#list .item', { hasText: '굴삭기' }).first().click();
+  await expect(page.getByRole('button', { name: '실사 3D 모델로 교체 (GLB)…' })).toBeVisible();
+  const frame = page.frames().find(f => f.url().includes('/sim/'));
+  await frame.evaluate(() => {
+    const json = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+      nodes: [{ name: 'Excavator', children: [1] }, { name: 'Upper_Body', children: [2] }, { name: 'Boom', children: [3] }, { name: 'Arm', children: [4] }, { name: 'Bucket' }] });
+    const js = new TextEncoder().encode(json + ' '.repeat((4 - json.length % 4) % 4));
+    const buf = new ArrayBuffer(20 + js.length); const dv = new DataView(buf);
+    dv.setUint32(0, 0x46546C67, true); dv.setUint32(4, 2, true); dv.setUint32(8, buf.byteLength, true); dv.setUint32(12, js.length, true); dv.setUint32(16, 0x4E4F534A, true); new Uint8Array(buf, 20).set(js);
+    const dt = new DataTransfer(); dt.items.add(new File([buf], 'cat_excavator.glb', { type: 'model/gltf-binary' }));
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    for (const t of ['dragover', 'drop']) window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.width / 2, clientY: r.height / 2 }));
+  });
+  await expect.poll(() => page.evaluate(() => window.RADR_EDITOR_DATA().actors.find(a => a.id === 'excavator').model.base)).toBe('gltf');
+  const m = await page.evaluate(() => window.RADR_EDITOR_DATA().actors.find(a => a.id === 'excavator').model);
+  expect(m.url).toBe('models/cat_excavator.glb');
+  expect(m.prevBase).toBe('excavator');
+  expect(Object.fromEntries(Object.entries(m.joints).map(([k, j]) => [k, j.node]))).toEqual({ swing: 'Upper_Body', boom: 'Boom', arm: 'Arm', bucket: 'Bucket' });
+  // the excavator's existing joint animations still pass the check
+  const issues = await page.evaluate(() => window.RADRCore.validate(window.RADR_EDITOR_DATA()).filter(x => x.level === 'error'));
+  expect(issues).toEqual([]);
+  await expect(page.locator('#insp')).toContainText('기준: 굴삭기');
+  expect(errs).toEqual([]);
+});

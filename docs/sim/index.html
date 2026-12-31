@@ -1986,7 +1986,7 @@ const EXHAUST={dump:[null,1.85,3.55,-1.0],mixer:[null,2.0,3.55,-1.0],loader:[nul
 const _ex=new THREE.Vector3();
 function driveline(e,p,dist,dt,live){const o=e.o,d=e.dyn;
   if(o.tracks&&dist>0){e.trackOff=(e.trackOff||0)+dist*(p.rv?-1:1);o.tracks.forEach(im=>im.userData.layout(e.trackOff))}
-  if(e.wheels.length>2&&!o.tracks){
+  if(e.wheels.length>2&&!o.tracks&&e.model.base!=='gltf'){ // imported models: their wheel axes are unknown
     if(e.steer===undefined){let a=1e9,b=-1e9;e.wheels.forEach(w=>{a=Math.min(a,w.m.position.x);b=Math.max(b,w.m.position.x)});e.wb=Math.max(1,b-a);e.frontX=b;e.steer=0}
     const v=d.vel||0;let tgt=Math.abs(v)>0.5?Math.atan(e.wb*(d.yaw||0)/v):0;tgt=clamp(tgt,-0.52,0.52);
     e.steer=live?e.steer+(tgt-e.steer)*Math.min(1,dt*speed*6):tgt;
