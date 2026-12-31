@@ -34,7 +34,7 @@ const st = {
   tab: 'phases', phase: 0, actor: null, act: null, proc: null, key: null, quizSet: 'general', quiz: 0, quizCat: '', quizQ: '',
   undo: [], redo: [], lastUndo: 0, sim: null, resume: null, modelSig: '', posMode: store.get('radr.editor.posMode', 'edge'),
   gh: store.get('radr.editor.gh', { owner: SITE.owner, repo: SITE.repo, branch: SITE.branch, token: '', remember: false }),
-  nodes: {}, history: null, snap: store.get('radr.editor.snap', 0), dragging: false
+  nodes: {}, history: null, cmp: null, snap: store.get('radr.editor.snap', 0), dragging: false
 };
 const D = () => st.data;
 const curPhase = () => D().phases[st.phase];
@@ -79,7 +79,7 @@ $('#preview').addEventListener('load', () => {
     if (w.RADR_EDIT) {
       st.sim = w.RADR_EDIT; st.sim.panels($('#simPanels').checked); st.sim.play(false); st.sim.autoCam($('#autoCam').checked);
       st.sim.onDbl(pos => { if (st.tab === 'anim' && addMoveKey(pos)) toast('지점을 추가했습니다'); else if (st.tab === 'actors') { const ac = actorById(st.actor); if (ac && ac.park) mut(d => { const A = d.actors.find(x => x.id === ac.id); A.park.x = pos.x; A.park.z = pos.z }, true) } });
-      st.sim.onKey(e => nudge(e) || rotateSel(e));
+      st.sim.onKey(e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { openFinder(); return true } return nudge(e) || rotateSel(e) });
       st.sim.onSelect(id => { if (st.tab === 'actors' || st.tab === 'anim') { st.actor = id; if (st.tab === 'actors') renderAll(); else renderList() } });
       const sz = document.querySelector('#sizeSeg .on'); if (sz && sz.dataset.s !== 'medium') st.sim.size(sz.dataset.s);
       if (st.resume) { st.sim.setTime(st.resume.t); st.resume = null } else st.sim.seek(st.phase, 0.02);
@@ -177,7 +177,8 @@ function renderTimeline() {
   const tr = $('#tlTrack'); tr.querySelectorAll('.seg,.tlKey,.tlWin').forEach(e => e.remove());
   const { starts, total } = phaseStarts(); if (!total) return;
   D().phases.forEach((p, i) => {
-    const seg = h('div', { class: 'seg' + (i === st.phase && st.tab !== 'quiz' ? ' sel' : ''), style: `flex:${p.dur} 0 0`, title: p.title }, h('span', {}, pad2(i) + ' ' + p.title));
+    const seg = h('div', { class: 'seg' + (i === st.phase && st.tab !== 'quiz' ? ' sel' : ''), style: `flex:${p.dur} 0 0`, title: `${p.title} · ${p.dur}초` }, h('span', {}, pad2(i) + ' ' + p.title));
+    seg.append(durHandle(seg, i, total));
     tr.insertBefore(seg, $('#tlHead'));
   });
   // keyframe markers of the selected action / effect (drag sideways to retime)
@@ -211,6 +212,28 @@ function renderTimeline() {
     });
     tr.append(el);
   });
+}
+// right edge of each phase block: drag sideways to change how long the phase plays (0.5 s steps).
+// The blocks are only restyled while dragging; the change is committed once on release.
+function durHandle(seg, i, total) {
+  const el = h('div', { class: 'durH', title: '끌어서 이 단계의 재생 길이 조절' });
+  el.addEventListener('pointerdown', ev => {
+    ev.stopPropagation(); ev.preventDefault(); el.setPointerCapture(ev.pointerId); el.classList.add('on');
+    const w = $('#tlTrack').getBoundingClientRect().width, x0 = ev.clientX, d0 = +D().phases[i].dur; let nd = d0;
+    const tip = h('div', { id: 'durTip' }); document.body.append(tip);
+    const move = e2 => {
+      nd = Math.max(2, Math.round((d0 + (e2.clientX - x0) / w * total) * 2) / 2);
+      seg.style.flex = `${nd} 0 0`;
+      tip.textContent = `${pad2(i)} 재생 길이 ${nd}초 (${nd >= d0 ? '+' : ''}${(nd - d0).toFixed(1)})`;
+      tip.style.left = (e2.clientX + 12) + 'px'; tip.style.top = (e2.clientY - 30) + 'px';
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); tip.remove();
+      if (nd !== d0) { mut(d => { d.phases[i].dur = nd }); renderInspector(); toast(`「${D().phases[i].title}」 재생 길이 ${d0}초 → ${nd}초`) } else renderTimeline();
+    };
+    move(ev); el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  return el;
 }
 {
   const tr = $('#tlTrack'); let drag = false;
@@ -286,6 +309,86 @@ function renderInspector() {
   try { ({ phases: inspPhase, actors: inspActor, anim: inspAnim, quiz: inspQuiz, deploy: inspDeploy, help: inspHelp })[st.tab](I) } catch (e) { console.error(e); I.append(h('div', { class: 'note bad' }, '이 항목을 표시하지 못했습니다: ' + e.message)) }
   $('#right').scrollTop = keep;
 }
+// jump to something: { tab, phase (id), actor (id), act / proc (index in the phase), set + quiz }
+function goTo(nav) {
+  if (!nav) return;
+  st.tab = nav.tab; st.key = null; st.act = null; st.proc = null;
+  if (nav.phase !== undefined) { const i = D().phases.findIndex(p => p.id === nav.phase); if (i >= 0) st.phase = i }
+  if (nav.actor) st.actor = nav.actor;
+  const p = curPhase();
+  if (nav.tab === 'anim' && p) {
+    if (nav.proc !== undefined) st.proc = nav.proc;
+    else if (nav.act !== undefined) st.act = nav.act;
+    else if (nav.actor) { const k = p.actions.findIndex(a => a.actor === nav.actor); if (k >= 0) st.act = k }
+  }
+  if (nav.set) { st.quizSet = nav.set; st.quizCat = ''; st.quizQ = ''; st.quiz = nav.quiz || 0 }
+  if (st.tab === 'deploy') st.history = null;
+  fixSel();
+  const a = st.act !== null && p ? p.actions[st.act] : null, pr = st.proc !== null && p ? p.process[st.proc] : null;
+  if (st.tab !== 'quiz' && st.tab !== 'deploy') seekPhaseU(st.phase, a ? (a.type === 'move' ? (a.keys?.[0]?.u ?? 0) : (a.from ?? 0)) + 0.001 : pr ? (pr.keys?.[0]?.[0] ?? 0) : 0.02);
+  renderAll();
+}
+
+// ---------------------------------------------------------------- what changed (vs the site, or vs an older version)
+let roCache = { s: null, o: null };
+function remoteObj() { if (roCache.s !== st.remoteStr) roCache = { s: st.remoteStr, o: st.remoteStr ? JSON.parse(st.remoteStr) : null }; return roCache.o }
+function siteDiff() { const r = remoteObj(); return r ? C.diff(r, D()) : [] }
+const DIFF_ICON = { add: '+', del: '−', mod: '✎', move: '↕' };
+function diffList(list, max = 60) {
+  const ul = h('ul', { class: 'diff' });
+  list.slice(0, max).forEach(x => ul.append(h('li', { class: x.kind + (x.nav ? ' go' : ''), title: x.nav ? '눌러서 이 항목으로 이동' : '', onclick: x.nav ? () => goTo(x.nav) : null },
+    h('i', {}, DIFF_ICON[x.kind] || '•'), h('b', {}, x.where), h('span', {}, x.msg))));
+  if (list.length > max) ul.append(h('li', {}, h('span', {}, `… 외 ${list.length - max}개`)));
+  return ul;
+}
+
+// ---------------------------------------------------------------- quick finder (Ctrl+K)
+function finderIndex() {
+  const d = D(), out = [];
+  d.phases.forEach((p, i) => {
+    const pl = `${pad2(i)} ${p.title}`;
+    out.push({ ic: '단계', t: pl, m: p.en || '', s: [p.goal, (p.steps || []).join(' '), p.see, p.id].join(' '), nav: { tab: 'phases', phase: p.id } });
+    (p.process || []).forEach((pr, k) => out.push({ ic: '효과', t: C.EFFECTS[pr.effect] || pr.effect, m: pl, s: pr.effect, nav: { tab: 'anim', phase: p.id, proc: k } }));
+    (p.actions || []).forEach((a, k) => { const ac = actorById(a.actor); out.push({ ic: '동작', t: `${ac ? ac.name : a.actor} · ${C.ACTIONS[a.type] || a.type}`, m: `${pl} · ${actionSummary(a)}`, s: a.actor + ' ' + a.type, nav: { tab: 'anim', phase: p.id, act: k, actor: a.actor } }) });
+  });
+  d.actors.forEach(a => out.push({ ic: C.KINDS[a.kind] || '대상', t: a.name || a.id, m: a.en || '', s: [a.short, a.role, a.id, (a.specs || []).flat().join(' ')].join(' '), nav: { tab: 'actors', actor: a.id } }));
+  Object.entries(d.quiz || {}).forEach(([set, list]) => (list || []).forEach((x, i) => out.push({ ic: '퀴즈', t: x.q || '(빈 질문)', m: `${set === 'general' ? '종합' : '영어'} ${i + 1}번 · ${x.c || ''}`, s: (x.o || []).join(' ') + ' ' + (x.ex || ''), nav: { tab: 'quiz', set, quiz: i } })));
+  return out;
+}
+const finder = { idx: [], res: [], sel: 0 };
+function openFinder() {
+  if (!D()) return;
+  finder.idx = finderIndex(); $('#finder').hidden = false; $('#fIn').value = ''; findRun(); $('#fIn').focus();
+}
+function closeFinder() { $('#finder').hidden = true }
+function findRun() {
+  const q = $('#fIn').value.trim().toLowerCase(), terms = q.split(/\s+/).filter(Boolean);
+  const scored = [];
+  // things themselves (phases, equipment) before what they do; whole-name matches first
+  const rank = x => x.nav.tab === 'actors' || x.nav.tab === 'phases' ? 2 : x.nav.tab === 'quiz' ? 1 : 0;
+  finder.idx.forEach(x => {
+    const title = x.t.toLowerCase(), all = (x.t + ' ' + x.m + ' ' + x.s).toLowerCase();
+    if (!terms.every(t => all.includes(t))) return;
+    const name = title.replace(/^\d\d /, '');
+    scored.push([terms.filter(t => title.includes(t)).length * 10 + (name === q ? 30 : name.endsWith(q) || name.startsWith(q) ? 8 : 0) + rank(x), x]);
+  });
+  finder.res = scored.sort((a, b) => b[0] - a[0]).slice(0, 60).map(r => r[1]); finder.sel = 0; findDraw();
+}
+function findDraw() {
+  const R = $('#fRes'); R.innerHTML = '';
+  finder.res.forEach((x, n) => R.append(h('div', { class: 'r' + (n === finder.sel ? ' on' : ''), onclick: () => findGo(n) }, h('span', { class: 'badge' }, x.ic), h('span', { class: 't' }, x.t), h('span', { class: 'm' }, x.m))));
+  if (!finder.res.length) R.append(h('div', { class: 'empty' }, '찾는 항목이 없습니다'));
+  const on = R.querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function findGo(n) { const x = finder.res[n]; if (!x) return; closeFinder(); goTo(x.nav) }
+$('#fIn').addEventListener('input', findRun);
+$('#fIn').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); finder.sel = Math.max(0, Math.min(finder.res.length - 1, finder.sel + (e.key === 'ArrowDown' ? 1 : -1))); findDraw() }
+  else if (e.key === 'Enter') { e.preventDefault(); findGo(finder.sel) }
+  else if (e.key === 'Escape') { e.preventDefault(); closeFinder() }
+});
+$('#finder').addEventListener('pointerdown', e => { if (e.target.id === 'finder') closeFinder() });
+$('#bFind').onclick = openFinder;
 
 // ================================================================ 공정 순서 (phases)
 function listPhases(L, F) {
@@ -973,6 +1076,9 @@ function listDeploy(L) {
   if (!is.length) L.append(h('div', { class: 'note' }, '✓ 문제가 없습니다. 반영할 수 있습니다.'));
   else L.append(h('div', { class: errs.length ? 'note bad' : 'note warn' }, errs.length ? `오류 ${errs.length}개 · 고친 뒤에 반영할 수 있습니다` : `확인 권장 ${warns.length}개 (반영은 가능)`),
     h('ul', { class: 'issues' }, is.map(x => h('li', { class: x.level }, h('b', {}, x.where), h('br'), x.msg))));
+  const df = siteDiff();
+  L.append(h('div', { class: 'grp' }, h('span', {}, '바뀐 내용 (사이트 버전 대비)'), h('span', { class: 'badge' }, df.length)));
+  L.append(df.length ? diffList(df) : h('div', { class: 'muted', style: 'font-size:12px;margin:0 6px 6px' }, '사이트 버전과 같습니다'));
   L.append(h('div', { class: 'grp' }, h('span', {}, '백업')),
     h('div', { class: 'btns' }, h('button', { class: 'sm', onclick: exportJson }, '파일로 내보내기'), h('button', { class: 'sm', onclick: () => $('#fileImport').click() }, '파일 불러오기'),
       h('button', { class: 'sm danger', onclick: revertToSite }, '편집 버리고 사이트 버전으로')));
@@ -1006,14 +1112,15 @@ function inspDeploy(I) {
   const g = st.gh; const saveGh = () => store.set('radr.editor.gh', g.remember ? g : Object.assign({}, g, { token: '' }));
   const errs = issues().filter(x => x.level === 'error').length;
   const changed = C.format(st.data) !== st.remoteStr;
-  const msg = h('input', { value: '', placeholder: '예: 굴착 단계에 덤프트럭 1대 추가' });
+  const msg = h('input', { value: C.diffSummary(siteDiff()), placeholder: '예: 굴착 단계에 덤프트럭 1대 추가' });
   const log = h('div', { id: 'log', hidden: true });
   const pendingList = Object.keys(pending).filter(p => D().actors.some(a => a.model?.url === p));
-  I.append(h('h2', {}, '사이트에 반영'), h('p', { class: 'sub' }, '편집한 내용을 GitHub 저장소에 저장하면 GitHub Pages가 1~2분 안에 사이트를 다시 만듭니다.'),
+  // (Element.append would print a skipped null as the text "null")
+  I.append(...[h('h2', {}, '사이트에 반영'), h('p', { class: 'sub' }, '편집한 내용을 GitHub 저장소에 저장하면 GitHub Pages가 1~2분 안에 사이트를 다시 만듭니다.'),
     !changed && !pendingList.length ? h('div', { class: 'note' }, '사이트 버전과 같습니다. 반영할 변경이 없습니다.') : null,
     pendingList.length ? h('div', { class: 'note warn' }, `함께 올라갈 3D 모델 파일: ${pendingList.join(', ')}`) : null,
     errs ? h('div', { class: 'note bad' }, `검사 오류 ${errs}개가 있어 반영할 수 없습니다. 왼쪽 목록을 확인하세요.`) : null,
-    field('무엇을 바꿨나요? (변경 기록에 남습니다)', msg),
+    field('무엇을 바꿨나요? (변경 기록에 남습니다)', msg, changed ? '자동으로 채운 요약입니다. 구체적으로 고쳐 쓰면 나중에 찾기 쉽습니다. 바뀐 항목은 왼쪽 목록에 있습니다.' : null),
     h('button', { class: 'pri', style: 'width:100%;padding:10px', disabled: !!errs || !g.token || (!changed && !pendingList.length), onclick: () => publish(msg.value.trim(), log) }, g.token ? '사이트에 반영하기' : '먼저 아래에서 GitHub 연결을 설정하세요'),
     log,
     h('h3', {}, 'GitHub 연결'),
@@ -1028,12 +1135,15 @@ function inspDeploy(I) {
       h('li', {}, 'Permissions → Repository permissions → ', h('b', {}, 'Contents: Read and write')),
       h('li', {}, 'Generate token → 나온 값(github_pat_…)을 복사해 위 칸에 붙여넣기')),
       h('p', { class: 'muted', style: 'font-size:12px' }, '토큰은 GitHub에만 전송됩니다. 공용 PC에서는 「기억하기」를 끄세요.')),
-    h('h3', {}, '변경 기록 · 이전 버전으로 되돌리기'));
+    h('h3', {}, '변경 기록 · 이전 버전으로 되돌리기')].filter(Boolean));
+  if (st.cmp) I.append(h('div', { class: 'note' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('b', {}, `${st.cmp.label} → 지금 편집본`), h('button', { class: 'sm fix', onclick: () => { st.cmp = null; renderInspector() } }, '닫기')),
+    st.cmp.list.length ? diffList(st.cmp.list) : h('div', { class: 'muted' }, '차이가 없습니다')));
   const hist = h('div', {}); I.append(hist);
   if (!st.history) { hist.append(h('div', { class: 'muted', style: 'font-size:13px' }, '불러오는 중…')); loadHistory().then(() => { if (st.tab === 'deploy') renderInspector() }) }
   else if (st.history.error) hist.append(h('div', { class: 'note warn' }, '기록을 불러오지 못했습니다: ' + st.history.error));
   else st.history.forEach(c => hist.append(h('div', { class: 'item', style: 'cursor:default' },
     h('span', { class: 't', title: c.commit.message }, h('span', { class: 'muted mono', style: 'font-size:11.5px' }, new Date(c.commit.author.date).toLocaleString('ko-KR') + ' · '), c.commit.message.split('\n')[0]),
+    h('button', { class: 'sm fix', title: '이 버전과 지금 편집본의 차이 보기', onclick: async () => { try { const d = await fetchRemote(c.sha); st.cmp = { label: new Date(c.commit.author.date).toLocaleString('ko-KR') + ' 버전', list: C.diff(d, D()) }; renderInspector() } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '비교'),
     h('button', { class: 'sm fix', onclick: async () => { if (!confirm('이 버전을 편집기로 불러올까요? (불러온 뒤 「사이트에 반영」을 눌러야 사이트가 바뀝니다)')) return; try { const d = await fetchRemote(c.sha); mut(x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, d) }, true); fixSel(); toast('이전 버전을 불러왔습니다. 확인 후 「사이트에 반영」을 누르세요.') } catch (e) { toast('불러오지 못했습니다: ' + e.message, true) } } }, '불러오기'))));
 }
 async function loadHistory() {
@@ -1110,6 +1220,7 @@ function inspHelp(I) {
       h('li', {}, '「경로 자동 만들기」: 왕복 패스·사각형 둘레·두 지점 왕복·대기를 한 번에'),
       h('li', {}, '「이 단계 반복」을 켜고 재생하면 고르는 단계만 계속 돌려 봄'),
       h('li', {}, '타임라인의 ◆를 좌우로 끌기: 키 시점 조정'),
+      h('li', {}, '타임라인 단계 칸의 오른쪽 끝을 끌기: 그 단계의 재생 길이 (0.5초 단위)'),
       h('li', {}, '그래프의 점 끌기: 관절 각도·효과 진행도 조정 (Shift = 값만)'),
       h('li', {}, '숫자 칸 + ↑↓ 키, 슬라이더'),
       h('li', {}, '재생 속도 0.25×로 느리게 보며 확인'),
@@ -1118,15 +1229,19 @@ function inspHelp(I) {
       h('li', {}, 'GLB(한 파일) 형식, 25MB 이하 권장 · 미터 단위'),
       h('li', {}, '움직이는 부품(붐·암·버킷 등)이 파일 안에서 별도 부품(노드)으로 나뉘어 있어야 관절로 움직일 수 있습니다'),
       h('li', {}, '앞쪽이 +x를 보지 않으면 「방향 보정」으로 맞춥니다')),
-    h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 잘못 반영했다면 「저장·배포 → 변경 기록」에서 이전 버전을 불러와 다시 반영하면 됩니다.'),
+    h('h3', {}, '빠른 찾기'), h('p', {}, h('kbd', {}, 'Ctrl+K'), ' 또는 ', h('kbd', {}, '/'), '를 누르고 단어를 치면 단계·장비·동작·퀴즈 문항을 찾아 바로 이동합니다. 예: 「굴삭기 되메우기」, 「다짐」, 「덤프」.'),
+    h('h3', {}, '사이트에 반영과 되돌리기'), h('p', {}, '「사이트에 반영」은 GitHub 저장소의 docs/sim/scenario.json을 저장합니다. 반영 전 「저장·배포」 왼쪽에 사이트 버전과 달라진 항목이 모두 나오며, 누르면 그 항목으로 이동합니다. 잘못 반영했다면 「변경 기록」에서 「비교」로 차이를 확인하고, 이전 버전을 「불러오기」 한 뒤 다시 반영하면 됩니다.'),
     h('h3', {}, '액션 복사'), h('p', {}, '「애니메이션」에서 액션을 고르고 「복사」(또는 장비 이름 옆 「모두 복사」) → 다른 단계를 고르고 「붙여넣기」. 같은 동작을 여러 단계에 쓸 때 편합니다.'),
-    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 · ', h('kbd', {}, '←↑↓→'), ' 지점 이동 · ', h('kbd', {}, '[ ]'), ' 방향 회전 (입력 칸 밖에서)')));
+    h('h3', {}, '단축키'), h('p', {}, h('kbd', {}, 'Ctrl+Z'), ' 되돌리기 · ', h('kbd', {}, 'Ctrl+Y'), ' 다시 하기 · ', h('kbd', {}, 'Space'), ' 재생/정지 · ', h('kbd', {}, '←↑↓→'), ' 지점 이동 · ', h('kbd', {}, '[ ]'), ' 방향 회전 · ', h('kbd', {}, 'Ctrl+K'), ' 찾기 (입력 칸 밖에서)')));
 }
 
 // ================================================================ keyboard, boot
 document.addEventListener('keydown', e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName);
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#finder').hidden ? openFinder() : closeFinder() }
+  else if (!$('#finder').hidden) return;
+  else if (e.key === '/' && !typing) { e.preventDefault(); openFinder() }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo() }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo() }
   else if (e.code === 'Space' && !typing) { e.preventDefault(); $('#tlPlay').click() }
   else if (!typing && (nudge(e) || rotateSel(e))) e.preventDefault();
