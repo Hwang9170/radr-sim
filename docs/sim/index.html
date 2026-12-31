@@ -1212,12 +1212,13 @@ function buildLoader(opt){const g=new THREE.Group();const y=paint(opt.color),W=[
   return {g,arm,bucket,armCur:-0.1,wheels:W}}
 function trackShoes(g,len,h,zc,n){const per=2*(len-h)+PI*h;const im=new THREE.InstancedMesh(new THREE.BoxGeometry(0.17,0.06,0.62),addDirt(M(0x34322e,{metalness:.6,roughness:.55,map:TEX.grime,normalMap:TEX.metalN,normalScale:METAL_NS}),1),n);
   const d=new THREE.Object3D();const r=h/2,st=len/2-r;
-  for(let i=0;i<n;i++){let s=i/n*per,x,y,a;
+  // off = how far the chain has moved (m); the bottom run stays still on the ground while the machine drives
+  im.userData.layout=off=>{for(let i=0;i<n;i++){let s=((i/n*per-off)%per+per)%per,x,y,a;
     if(s<2*st){x=-st+s;y=-r;a=0}else if((s-=2*st)<PI*r){a=s/r;x=st+Math.sin(a)*r;y=-Math.cos(a)*r}else if((s-=PI*r)<2*st){x=st-s;y=r;a=PI}else{s-=2*st;a=PI+s/r;x=-st+Math.sin(a)*r;y=-Math.cos(a)*r}
-    d.position.set(x,y+r,zc);d.rotation.set(0,0,a);d.updateMatrix();im.setMatrixAt(i,d.matrix)}
-  im.castShadow=true;im.receiveShadow=true;g.add(im);return im}
-function buildExcavator(opt){const g=new THREE.Group();const y=paint(opt.color);
-  [-1.25,1.25].forEach(z=>{trackShoes(g,4.6,0.9,z,HI?56:40);box(g,3.6,0.5,0.45,DARK,0,0.45,z);cylZ(g,0.36,0.5,DARK,1.9,0.45,z,14);cylZ(g,0.4,0.5,DARK,-1.9,0.45,z,14);
+    d.position.set(x,y+r,zc);d.rotation.set(0,0,a);d.updateMatrix();im.setMatrixAt(i,d.matrix)}im.instanceMatrix.needsUpdate=true};
+  im.userData.layout(0);im.castShadow=true;im.receiveShadow=true;g.add(im);return im}
+function buildExcavator(opt){const g=new THREE.Group();const y=paint(opt.color);const TR=[];
+  [-1.25,1.25].forEach(z=>{TR.push(trackShoes(g,4.6,0.9,z,HI?56:40));box(g,3.6,0.5,0.45,DARK,0,0.45,z);cylZ(g,0.36,0.5,DARK,1.9,0.45,z,14);cylZ(g,0.4,0.5,DARK,-1.9,0.45,z,14);
     for(let i=0;i<5;i++)cylZ(g,0.14,0.5,STEEL,-1.3+i*0.65,0.2,z,10)});
   box(g,2.6,0.5,1.9,DARK,0,0.65,0);cylY(g,0.9,0.25,DARK,0,1.0,0,20);
   const upper=new THREE.Group();upper.position.set(0,1.1,0);g.add(upper);
@@ -1237,7 +1238,7 @@ function buildExcavator(opt){const g=new THREE.Group();const y=paint(opt.color);
   [-0.5,0.5].forEach(z=>addMesh(bucket,shapeGeo([[0,0.15],[0.55,0.1],[0.9,-0.4],[0.6,-0.9],[0.2,-0.85],[-0.1,-0.2]],0.05),BM,0,0,z));
   for(let i=0;i<4;i++)box(bucket,0.22,0.08,0.1,WEAR,0.68,-0.98,-0.36+i*0.24);
   hyd(upper,[1.5,0.35,-0.3],boom,[2.2,0.25,0],0.13);hyd(boom,[2.6,1.3,0],arm,[-0.55,0.5,0],0.11);hyd(arm,[0.4,0.25,0],bucket,[0.05,0.15,0],0.08);
-  return {g,upper,boom,arm,bucket}}
+  return {g,upper,boom,arm,bucket,tracks:TR}}
 function buildSaw(opt){const g=new THREE.Group();const o=paint(opt.color),gr=M(0x5d6468,{metalness:.4});const W=[];
   rbox(g,1.9,0.55,0.9,o,-0.6,0.62,-0.6,0.08);rbox(g,0.9,0.55,0.8,gr,-0.8,1.15,-0.6,0.08);for(let i=0;i<5;i++)box(g,0.8,0.03,0.82,DARK,-0.8,0.95+i*0.1,-0.6);
   cylY(g,0.22,0.5,M(0xe8e8e2,{roughness:.4}),-1.25,1.2,-0.6,14);cylY(g,0.05,0.3,DARK,-0.4,1.55,-0.4,6);
@@ -1929,6 +1930,23 @@ const EMITS=[];
 // back on its suspension. Targets come from the path itself (so scrubbing is exact); a damped spring
 // adds the overshoot while playing. Idle engines add a faint shake.
 const HEAVY={excavator:.45,roller:.5,mixer:.8,dump:.8};
+// front wheels steer into turns (bicycle model), crawler tracks roll with the distance driven,
+// and diesel exhaust: a dark puff when pulling away, a faint haze while working
+const EXHAUST={dump:[null,1.85,3.55,-1.0],mixer:[null,2.0,3.55,-1.0],loader:[null,-2.9,3.2,0.5],roller:[null,-1.0,2.9,-0.7],excavator:['upper',-0.9,1.95,-0.9]};
+const _ex=new THREE.Vector3();
+function driveline(e,p,dist,dt,live){const o=e.o,d=e.dyn;
+  if(o.tracks&&dist>0){e.trackOff=(e.trackOff||0)+dist*(p.rv?-1:1);o.tracks.forEach(im=>im.userData.layout(e.trackOff))}
+  if(e.wheels.length>2&&!o.tracks){
+    if(e.steer===undefined){let a=1e9,b=-1e9;e.wheels.forEach(w=>{a=Math.min(a,w.m.position.x);b=Math.max(b,w.m.position.x)});e.wb=Math.max(1,b-a);e.frontX=b;e.steer=0}
+    const v=d.vel||0;let tgt=Math.abs(v)>0.5?Math.atan(e.wb*(d.yaw||0)/v):0;tgt=clamp(tgt,-0.52,0.52);
+    e.steer=live?e.steer+(tgt-e.steer)*Math.min(1,dt*speed*6):tgt;
+    e.wheels.forEach(w=>{if(w.m.position.x>e.frontX-0.3)w.m.rotation.y=e.steer})}
+  const ex=EXHAUST[e.model.base];if(!ex||!live||!e.g.visible)return;
+  const acc=d.acc||0,pull=p.mv&&acc>0.4,working=p.mv||e.work>0;if(!pull&&!working)return;
+  if(Math.random()>dt*(pull?10+acc*3:2.2))return;
+  _ex.set(ex[1],ex[2],ex[3]);(ex[0]&&o[ex[0]]?o[ex[0]]:e.g).localToWorld(_ex);
+  emit(_ex.x,_ex.y,_ex.z,pull?{s0:0.25,s1:1.9,life:1.8,a:0.42,vy:1.3,spread:0.12,jit:0.5,col:[0.16,0.155,0.15],drag:0.8}
+    :{s0:0.18,s1:1.1,life:1.4,a:0.12,vy:0.9,spread:0.08,jit:0.35,col:[0.5,0.5,0.5],drag:0.8})}
 function bodyDynamics(e,p,dt,live){
   const h=0.15,k=HEAVY[e.model.base]||1;
   const A=pose(e.path,t-2*h),B=pose(e.path,t),Cc=pose(e.path,t+2*h);
@@ -1936,7 +1954,7 @@ function bodyDynamics(e,p,dt,live){
   const v0=((B.x-A.x)*fx+(B.z-A.z)*fz)/(2*h),v1=((Cc.x-B.x)*fx+(Cc.z-B.z)*fz)/(2*h);
   const acc=(v1-v0)/(2*h),yaw=((Cc.a-A.a+3*PI)%(2*PI)-PI)/(4*h),vel=(v0+v1)/2;
   const tp=clamp(acc*0.0018*k,-0.014,0.014),tr=clamp(vel*yaw*0.0035*k,-0.016,0.016);
-  const d=e.dyn||(e.dyn={p:tp,pv:0,r:tr,rv:0});const step=dt*speed;
+  const d=e.dyn||(e.dyn={p:tp,pv:0,r:tr,rv:0});const step=dt*speed;d.acc=acc;d.yaw=yaw;d.vel=vel;
   if(!live||step<=0||step>0.25){d.p=tp;d.r=tr;d.pv=d.rv=0}
   else{const w=8.5,z=0.45;for(let s=step;s>1e-6;s-=1/120){const q=Math.min(s,1/120);
     d.pv+=(w*w*(tp-d.p)-2*z*w*d.pv)*q;d.p+=d.pv*q;d.rv+=(w*w*(tr-d.r)-2*z*w*d.rv)*q;d.r+=d.rv*q}}
@@ -1959,7 +1977,7 @@ function updateEquipment(dt){
     for(const j in js){const tr=driven[j];if(tr){setJoint(e,j,keysAt(tr.keys,tr._c,tr.ease||'smooth'),tr);e.work=Math.max(e.work,tr.work!==undefined?tr.work:1)}else setJoint(e,j,js[j].rest||0)}
     if(CORE.MODELS[e.model.base]&&CORE.MODELS[e.model.base].autoArm&&e.model.autoArm!==false&&!driven.arm&&!driven.bucket){ // loader: arm follows driving
       if(e.armCur===undefined)e.armCur=-0.1;const tgt=p.mv?(p.rv?0.25:-0.44):-0.1;e.armCur+=(tgt-e.armCur)*Math.min(1,dt*3+(scrubbing?1:0));o.arm.rotation.z=e.armCur;o.bucket.rotation.z=-e.armCur*0.9+(p.rv?0.35:0)}
-    if(e.kind==='equipment')bodyDynamics(e,p,dt,live);
+    if(e.kind==='equipment'){bodyDynamics(e,p,dt,live);driveline(e,p,dist,dt,live)}
     if(e.csh){const c=e.csh;c.visible=e.g.visible;if(c.visible){const gy=groundAt(p.x,p.z);c.position.set(p.x,gy+0.025,p.z);c.rotation.y=p.a;c.children[0].material.opacity=c.userData.alpha*clamp(1-(e.g.position.y-gy)/2.5,0,1)}}
     const shows={};CORE.showsOf(e).forEach(k=>{shows[k]=false});let poseNow=null;
     for(const tr of e.tracks){if(tr.type==='joint')continue;const c=trackPos(tr,t);if(c===null)continue;
@@ -2059,9 +2077,9 @@ window.RADR_EDIT={
   cancelPick:()=>{EDIT.pick=null;renderer.domElement.style.cursor=''},
   camera:()=>{const tg=controls.target;return {x:+tg.x.toFixed(1),z:+tg.z.toFixed(1),d:+camera.position.distanceTo(tg).toFixed(1)}},
   showPath,onSelect:cb=>{EDIT.onSelect=cb},vars:()=>Object.assign({},SCV),
-  actorPose:id=>{const e=ACT[id];if(!e)return null;const g=e.g;return {x:g.position.x,y:g.position.y,z:g.position.z,heading:g.rotation.y,pitch:g.rotation.z,roll:g.rotation.x,visible:g.visible,shadow:!!(e.csh&&e.csh.visible)}},
+  actorPose:id=>{const e=ACT[id];if(!e)return null;const g=e.g;return {x:g.position.x,y:g.position.y,z:g.position.z,heading:g.rotation.y,pitch:g.rotation.z,roll:g.rotation.x,visible:g.visible,shadow:!!(e.csh&&e.csh.visible),steer:e.steer||0,track:e.trackOff||0}},
   focus:id=>{const e=ACT[id];if(!e)return;const p=e.g.position;camTo(p.x-14,10,p.z+16,p.x,0,p.z)},
-  closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*7.5+fz*5.5,3.4,p.z+fz*7.5-fx*5.5);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
+  closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*8-fz*6,4.2,p.z+fz*8+fx*6);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
   autoCam:on=>setAuto(on),
   handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag,
   onDbl:cb=>{EDIT.onDbl=cb},onKey:cb=>{EDIT.onKey=cb},
