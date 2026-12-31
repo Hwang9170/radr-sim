@@ -656,6 +656,22 @@ const TEX={};
   // tyre tread (normal)
   { const W=256,Hh=64;const h=new Float32Array(W*W);for(let y=0;y<W;y++)for(let x=0;x<W;x++){const u=x/W*24%1;const v=y/W;const ch=Math.abs(v-0.5)*0.6;h[y*W+x]=((u+ch)%1)<0.45?1:0}
     TEX.tread=normalTex(h,W,2.5); }
+  { // machine paint (one face = one tile): orange-peel, a few dents and soft bevelled face edges (normal);
+    // gloss varies with wear, scuffs and dust (roughness, G channel)
+    const S=HI?512:256,peel=tnoise(S,S/4|0,1,101),wav=tnoise(S,6,3,102),sc=tnoise(S,24,3,103),r=mulberry32(104);const h=new Float32Array(S*S),R=new Float32Array(S*S);
+    for(let i=0;i<S*S;i++){const x=i%S,y=(i/S)|0;const e=Math.min(x,y,S-1-x,S-1-y)/S;h[i]=peel[i]*0.035+wav[i]*0.9-(1-sm(e/0.045))*1.6;R[i]=0.82+(sc[i]-.5)*0.18+(1-sm(e/0.06))*0.08}
+    for(let k=0;k<7;k++){const cx=r()*S,cy=r()*S,rad=S*(0.04+r()*0.08),dep=1.2+r()*1.6;
+      for(let y=-rad;y<=rad;y++)for(let x=-rad;x<=rad;x++){const q=(x*x+y*y)/(rad*rad);if(q>=1)continue;const i=(((cy+y)|0)+S)%S*S+((((cx+x)|0)+S)%S);h[i]-=dep*(1-q)*(1-q)}}
+    for(let k=0;k<26;k++){let x=r()*S,y=r()*S;const a=r()*PI,L=S*(0.03+r()*0.12);for(let t=0;t<L;t++){const i=((y|0)+S)%S*S+(((x|0)+S)%S);R[i]=1;h[i]-=0.25;x+=Math.cos(a);y+=Math.sin(a)}}
+    TEX.paintN=normalTex(h,S,HI?3.2:2.2);
+    TEX.paintR=texFrom(S,(i,c)=>{c[0]=c[1]=c[2]=R[i]},false);
+  }
+  { // cast / pressed steel: fine pitting and mottling for frames, rims, buckets and steps
+    const S=256,n=tnoise(S,48,3,111),n2=tnoise(S,8,3,112),r=mulberry32(113);const h=new Float32Array(S*S);
+    for(let i=0;i<S*S;i++)h[i]=n[i]*0.7+n2[i]*0.5;
+    for(let k=0;k<S*S*0.01;k++)h[(r()*S*S)|0]-=0.9;
+    TEX.metalN=normalTex(h,S,1.8);
+  }
   // soft smoke / dust puffs
   TEX.puff=(()=>{const S=128,n=tnoise(S,4,5,91);return texFrom(S,(i,c)=>{const x=i%S,y=(i/S)|0;const dx=(x-S/2)/(S/2),dy=(y-S/2)/(S/2);const d=Math.sqrt(dx*dx+dy*dy);
     c[0]=c[1]=c[2]=1;c[3]=clamp((1-d)*1.6,0,1)*(0.35+n[i]*0.9)},false,true)})();
@@ -698,7 +714,8 @@ function addDirt(mat,amt){
         'diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.29,0.25,0.19)*(0.75+dn*0.5),dirtK*0.8);')
       .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,0.97,dirtK);')};
   mat.customProgramCacheKey=()=>'dirt'+amt;return mat}
-function paint(c,o){return addDirt(M(c,Object.assign({map:TEX.grime,roughness:.48,metalness:.28,envMapIntensity:1},o||{})),1)}
+const PAINT_NS=new THREE.Vector2(0.85,0.85),METAL_NS=new THREE.Vector2(0.7,0.7);
+function paint(c,o){return addDirt(M(c,Object.assign({map:TEX.grime,normalMap:TEX.paintN,normalScale:PAINT_NS,roughnessMap:TEX.paintR,roughness:.6,metalness:.28,envMapIntensity:1},o||{})),1)}
 function addMesh(g,geo,mat,x,y,z,noShadow){const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=!noShadow;m.receiveShadow=true;g.add(m);return m}
 function box(g,w,h,d,mat,x,y,z){return addMesh(g,new THREE.BoxGeometry(w,h,d),mat,x,y,z)}
 function rbox(g,w,h,d,mat,x,y,z,r){const rr=r===undefined?Math.min(w,h,d)*0.14:r;return addMesh(g,new THREE.RoundedBoxGeometry(w,h,d,HI?2:1,rr),mat,x,y,z)}
@@ -707,13 +724,20 @@ function cylX(g,r,len,mat,x,y,z,seg){const geo=new THREE.CylinderGeometry(r,r,le
 function cylY(g,r,len,mat,x,y,z,seg){return addMesh(g,new THREE.CylinderGeometry(r,r,len,seg||14),mat,x,y,z)}
 function rail(g,pts,r,mat){const c=new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(p[0],p[1],p[2])),false,'catmullrom',0.05);return addMesh(g,new THREE.TubeGeometry(c,pts.length*6,r,6,false),mat,0,0,0)}
 function shapeGeo(pts,depth,bevel){const s=new THREE.Shape();pts.forEach((p,i)=>i?s.lineTo(p[0],p[1]):s.moveTo(p[0],p[1]));
-  const g=new THREE.ExtrudeGeometry(s,{depth,bevelEnabled:!!bevel,bevelThickness:bevel||0,bevelSize:bevel||0,bevelSegments:2,curveSegments:6});g.translate(0,0,-depth/2);return g}
+  const g=new THREE.ExtrudeGeometry(s,{depth,bevelEnabled:!!bevel,bevelThickness:bevel||0,bevelSize:bevel||0,bevelSegments:2,curveSegments:6});g.translate(0,0,-depth/2);
+  // one texture tile per part (extrude UVs are in metres, which would repeat the paint's edge bevel every metre)
+  {const uv=g.attributes.uv;let a=1e9,b=-1e9,c=1e9,d=-1e9;for(let i=0;i<uv.count;i++){a=Math.min(a,uv.getX(i));b=Math.max(b,uv.getX(i));c=Math.min(c,uv.getY(i));d=Math.max(d,uv.getY(i))}
+    for(let i=0;i<uv.count;i++)uv.setXY(i,(uv.getX(i)-a)/((b-a)||1),(uv.getY(i)-c)/((d-c)||1))}
+  return g}
 const TIRE=new THREE.MeshStandardMaterial({color:C(0x1f2122),roughness:.93,metalness:0,normalMap:TEX.tread,normalScale:new THREE.Vector2(1,1),envMapIntensity:.4});
 const RIM=M(0x5d6157,{metalness:.55,roughness:.45}),HUB=M(0x9a9d9e,{metalness:.85,roughness:.3});
-const GLASS=new THREE.MeshStandardMaterial({color:C(0x18222a),roughness:.04,metalness:.3,envMapIntensity:1.8});
+const GLASS=new THREE.MeshStandardMaterial({color:C(0x101a22),roughness:.03,metalness:.15,envMapIntensity:2.6}); // tinted glass: mostly sky reflection
 const DARK=M(0x2b2e30,{roughness:.7,metalness:.35}),STEEL=M(0x7d8285,{metalness:.8,roughness:.38}),CHROME=M(0xdfe3e5,{metalness:1,roughness:.12,envMapIntensity:1.3});
 const BLACK=M(0x161718,{roughness:.85,metalness:.1}),WEAR=M(0x4a4a46,{metalness:.7,roughness:.5,map:TEX.grime});
 [[TIRE,.9],[RIM,1],[DARK,.9],[BLACK,.7],[WEAR,1],[STEEL,.6]].forEach(([m,a])=>addDirt(m,a));
+[RIM,HUB,DARK,BLACK,WEAR,STEEL].forEach(m=>{m.normalMap=TEX.metalN;m.normalScale=METAL_NS});
+// bucket steel shared by loader and excavator
+function bucketMat(){return addDirt(new THREE.MeshStandardMaterial({color:C(0x3c3a36),map:TEX.grime,normalMap:TEX.metalN,normalScale:new THREE.Vector2(0.7,0.7),roughness:.6,metalness:.5,side:THREE.DoubleSide}),1)}
 const LAMP=new THREE.MeshStandardMaterial({color:C(0xfff7e8),emissive:C(0xfff0d0),emissiveIntensity:.5,roughness:.1,metalness:.2});
 const TAIL=new THREE.MeshStandardMaterial({color:C(0x8a1010),emissive:C(0xc01818),emissiveIntensity:.35,roughness:.2});
 const AMBER=new THREE.MeshStandardMaterial({color:C(0xffa000),emissive:C(0xff9000),emissiveIntensity:.8,roughness:.3,transparent:true,opacity:.92});
@@ -1175,18 +1199,18 @@ function buildLoader(opt){const g=new THREE.Group();const y=paint(opt.color),W=[
   rbox(g,2.0,0.8,1.5,y,1.2,1.25,0,0.12);lights(g,0.7,3.85,0.75);mirrors(g,0.65,3.4,0.95);
   rail(g,[[-1.1,2.35,1.0],[-1.1,3.0,1.05],[-1.1,3.6,1.0]],0.025,DARK);
   wheel(g,0.82,0.62,1.7,0.82,1.15,W);wheel(g,0.82,0.62,1.7,0.82,-1.15,W);wheel(g,0.82,0.62,-2.1,0.82,1.15,W);wheel(g,0.82,0.62,-2.1,0.82,-1.15,W);
-  [1.7,-2.1].forEach(x=>[-1,1].forEach(s=>{const f=new THREE.CylinderGeometry(0.95,0.95,0.7,16,1,true,-PI*0.45,PI*0.9);f.rotateX(PI/2);addMesh(g,f,new THREE.MeshStandardMaterial({color:C(opt.color),map:TEX.grime,side:THREE.DoubleSide,roughness:.5,metalness:.25}),x,0.82,s*1.15)}));
+  [1.7,-2.1].forEach(x=>[-1,1].forEach(s=>{const f=new THREE.CylinderGeometry(0.95,0.95,0.7,16,1,true,-PI*0.45,PI*0.9);f.rotateX(PI/2);addMesh(g,f,paint(opt.color,{side:THREE.DoubleSide}),x,0.82,s*1.15)}));
   const arm=new THREE.Group();arm.position.set(1.2,1.9,0);g.add(arm);
   [-0.75,0.75].forEach(z=>addMesh(arm,shapeGeo([[-0.2,0.2],[1.4,0.35],[3.3,0.12],[3.3,-0.16],[1.4,-0.1],[-0.2,-0.2]],0.24,0.03),y,0,0,z));
   cylZ(arm,0.14,1.7,y,2.0,0.08,0,10);cylZ(arm,0.1,1.9,STEEL,0,0,0,10);
   const bucket=new THREE.Group();bucket.position.set(3.2,0,0);arm.add(bucket);
-  const BM=new THREE.MeshStandardMaterial({color:C(0x3c3a36),map:TEX.grime,roughness:.6,metalness:.5,side:THREE.DoubleSide});
+  const BM=bucketMat();
   addMesh(bucket,bucketGeo(0.72,2.9),BM,0.55,-0.22,0);
   [-1.45,1.45].forEach(z=>addMesh(bucket,shapeGeo([[0,0.4],[0.9,0.35],[1.35,-0.6],[0.9,-0.95],[0.1,-0.9],[-0.15,-0.2]],0.06),BM,0,0,z));
   box(bucket,0.6,0.06,2.9,WEAR,1.15,-0.88,0);for(let i=0;i<8;i++)box(bucket,0.22,0.05,0.12,WEAR,1.5,-0.88,-1.25+i*0.357);
   hyd(g,[0.35,1.05,0.75],arm,[1.3,-0.1,0.75],0.1);hyd(g,[0.35,1.05,-0.75],arm,[1.3,-0.1,-0.75],0.1);hyd(arm,[0.6,0.35,0],bucket,[0.1,0.35,0],0.09);
   return {g,arm,bucket,armCur:-0.1,wheels:W}}
-function trackShoes(g,len,h,zc,n){const per=2*(len-h)+PI*h;const im=new THREE.InstancedMesh(new THREE.BoxGeometry(0.17,0.06,0.62),M(0x34322e,{metalness:.6,roughness:.55,map:TEX.grime}),n);
+function trackShoes(g,len,h,zc,n){const per=2*(len-h)+PI*h;const im=new THREE.InstancedMesh(new THREE.BoxGeometry(0.17,0.06,0.62),addDirt(M(0x34322e,{metalness:.6,roughness:.55,map:TEX.grime,normalMap:TEX.metalN,normalScale:METAL_NS}),1),n);
   const d=new THREE.Object3D();const r=h/2,st=len/2-r;
   for(let i=0;i<n;i++){let s=i/n*per,x,y,a;
     if(s<2*st){x=-st+s;y=-r;a=0}else if((s-=2*st)<PI*r){a=s/r;x=st+Math.sin(a)*r;y=-Math.cos(a)*r}else if((s-=PI*r)<2*st){x=st-s;y=r;a=PI}else{s-=2*st;a=PI+s/r;x=-st+Math.sin(a)*r;y=-Math.cos(a)*r}
@@ -1208,7 +1232,7 @@ function buildExcavator(opt){const g=new THREE.Group();const y=paint(opt.color);
   const arm=new THREE.Group();arm.position.set(5.6,0,0);boom.add(arm);
   addMesh(arm,shapeGeo([[-0.6,0.55],[-0.2,0.35],[2.95,0.17],[2.95,-0.17],[0,-0.32],[-0.5,0.0]],0.4,0.03),y,0,0,0);cylZ(arm,0.16,0.5,STEEL,0,0,0,10);
   const bucket=new THREE.Group();bucket.position.set(2.9,0,0);arm.add(bucket);
-  const BM=new THREE.MeshStandardMaterial({color:C(0x3c3a36),map:TEX.grime,roughness:.6,metalness:.5,side:THREE.DoubleSide});
+  const BM=bucketMat();
   addMesh(bucket,bucketGeo(0.48,1.0),BM,0.38,-0.38,0);
   [-0.5,0.5].forEach(z=>addMesh(bucket,shapeGeo([[0,0.15],[0.55,0.1],[0.9,-0.4],[0.6,-0.9],[0.2,-0.85],[-0.1,-0.2]],0.05),BM,0,0,z));
   for(let i=0;i<4;i++)box(bucket,0.22,0.08,0.1,WEAR,0.68,-0.98,-0.36+i*0.24);
@@ -2037,6 +2061,7 @@ window.RADR_EDIT={
   showPath,onSelect:cb=>{EDIT.onSelect=cb},vars:()=>Object.assign({},SCV),
   actorPose:id=>{const e=ACT[id];if(!e)return null;const g=e.g;return {x:g.position.x,y:g.position.y,z:g.position.z,heading:g.rotation.y,pitch:g.rotation.z,roll:g.rotation.x,visible:g.visible,shadow:!!(e.csh&&e.csh.visible)}},
   focus:id=>{const e=ACT[id];if(!e)return;const p=e.g.position;camTo(p.x-14,10,p.z+16,p.x,0,p.z)},
+  closeup:id=>{const e=ACT[id];if(!e)return;const p=e.g.position,a=e.g.rotation.y;setAuto(false);follow=false;camAnim=null;const fx=Math.cos(a),fz=-Math.sin(a);camera.position.set(p.x+fx*7.5+fz*5.5,3.4,p.z+fz*7.5-fx*5.5);controls.target.set(p.x,1.3,p.z);controls.update();kick()},
   autoCam:on=>setAuto(on),
   handles:(list,cb,o)=>setHandles(list,cb,o),dragging:()=>!!HND.drag,
   onDbl:cb=>{EDIT.onDbl=cb},onKey:cb=>{EDIT.onKey=cb},
