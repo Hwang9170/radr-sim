@@ -1329,7 +1329,7 @@ window.addEventListener('beforeunload', () => store.set('radr.editor.draft', st.
 (async function boot() {
   let remote = null;
   try { const r = await fetch('../api/local', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); if (j && j.ok) st.local = j } } catch (e) { }
-  if (st.local) { $('#bPublish').textContent = '저장'; $('#bPublish').title = '이 망의 로컬 서버에 저장'; document.querySelector('header a[href="../sim/"] button').textContent = '시뮬레이터 열기' }
+  if (st.local) { $('#bCheck').insertAdjacentHTML('beforebegin', '<a href="../results/" target="_blank" rel="noopener"><button title="교육생이 제출한 평가 결과 (교관용)">평가 결과</button></a>'); $('#bPublish').textContent = '저장'; $('#bPublish').title = '이 망의 로컬 서버에 저장'; document.querySelector('header a[href="../sim/"] button').textContent = '시뮬레이터 열기' }
   try { remote = await fetchRemote() } catch (e) { try { remote = await fetch('../sim/scenario.json', { cache: 'no-cache' }).then(r => r.json()) } catch (e2) { } }
   st.remoteStr = remote ? C.format(remote) : '';
   const draft = store.get('radr.editor.draft', null);

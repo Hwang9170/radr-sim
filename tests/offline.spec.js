@@ -56,10 +56,10 @@ test.describe('isolated network', () => {
       if (ext) return;
       root = mkdtempSync(join(tmpdir(), 'radr-'));
       cpSync(join(here, '..', 'docs'), root, { recursive: true });
-      srv = spawn(process.execPath, [join(here, 'server.mjs'), String(PORT)], { env: { ...process.env, ROOT: root, LOCAL_API: '1' }, stdio: 'ignore' });
+      srv = spawn(process.execPath, [join(here, 'server.mjs'), String(PORT)], { env: { ...process.env, ROOT: root, LOCAL_API: '1', RESULTS: root + '-results' }, stdio: 'ignore' });
       for (let i = 0; i < 50; i++) { try { if ((await fetch(BASE + 'api/local')).ok) break } catch { } await new Promise(r => setTimeout(r, 100)) }
     });
-    test.afterAll(() => { if (ext) return; srv?.kill(); try { rmSync(root, { recursive: true, force: true }) } catch { } });
+    test.afterAll(() => { if (ext) return; srv?.kill(); try { rmSync(root, { recursive: true, force: true }); rmSync(root + '-results', { recursive: true, force: true }) } catch { } });
 
     test('edits are saved on the server, with history; no GitHub needed', async ({ page }) => {
       const external = await airgap(page); const errs = watchErrors(page);
@@ -91,6 +91,41 @@ test.describe('isolated network', () => {
       // the simulator served by the same server shows the saved title
       await page.goto(BASE + 'sim/');
       await expect(page.locator('#phaseList li').nth(3)).toContainText('독립망 수정');
+      expect(external).toEqual([]);
+      expect(errs).toEqual([]);
+    });
+
+    test('trainees submit quiz results; the instructor page lists them and exports CSV', async ({ page }) => {
+      const external = await airgap(page); const errs = watchErrors(page);
+      let popped = false; page.on('dialog', d => { popped = true; d.dismiss() });
+      const NAME = '<img src=x onerror=alert(1)>홍길동';
+      await page.goto(BASE + 'sim/?mode=quiz&quiz=english');
+      await page.waitForFunction(() => window.RADR_EDIT && !document.getElementById('loading'), null, { timeout: 90_000 });
+      await expect(page.locator('#qText')).not.toBeEmpty();
+      for (let i = 0; i < 8; i++) {
+        await Promise.race([page.locator('#qOpts button:not([disabled])').first().click({ timeout: 20_000 }).catch(() => {}), page.locator('#qNext').waitFor()]);
+        await page.locator('#qNext').click();
+      }
+      await expect(page.locator('#modalBox')).toContainText('교관 PC로 결과 제출');
+      await page.locator('#mSend').click();                       // a name is required
+      await expect(page.locator('#mSent')).toBeHidden();
+      await page.locator('#mName').fill(NAME);
+      await page.locator('#mSend').click();
+      await expect(page.locator('#mSent')).toContainText('제출했습니다');
+      // instructor page
+      await page.goto(BASE + 'results/');
+      await expect(page.locator('#rows tr')).toHaveCount(1);
+      await expect(page.locator('#rows tr td').nth(1)).toHaveText(NAME); // shown as text, never as HTML
+      await expect(page.locator('#cN')).toHaveText('1');
+      await expect(page.locator('#cats .bar')).toHaveCount(1);
+      await page.locator('#rows tr').click();
+      await expect(page.locator('#detail h2')).toContainText('영어 용어 퀴즈');
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#bCsv')]);
+      const text = readFileSync(await dl.path(), 'utf8');
+      expect(text.charCodeAt(0)).toBe(0xfeff);
+      expect(text).toContain('이름,평가,점수');
+      expect(text).toContain("'<img src=x".slice(1));
+      expect(popped).toBe(false);
       expect(external).toEqual([]);
       expect(errs).toEqual([]);
     });

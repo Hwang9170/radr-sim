@@ -21,6 +21,9 @@ $Root = (Resolve-Path $Root).Path
 $Scenario = Join-Path $Root 'sim\scenario.json'
 $HistDir = Join-Path $Root 'sim\history'
 $ModelDir = Join-Path $Root 'sim\models'
+# test results stay outside the site folder, so they can never be downloaded as a file
+$ResultsDir = Join-Path $PSScriptRoot 'results'
+$ResultsFile = Join-Path $ResultsDir 'results.jsonl'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 
 $Types = @{
@@ -81,6 +84,36 @@ function Handle($ctx) {
   if ($path -eq '/api/local') {
     $canSave = ($AllowRemoteEdit -or (IsLocal $req))
     SendJson $ctx 200 ('{"ok":true,"name":"RADR 로컬 서버","canSave":' + $canSave.ToString().ToLower() + ',"host":' + (JsonStr $env:COMPUTERNAME) + '}')
+    return
+  }
+  # ---- test results: trainees submit, only the instructor (server PC) can read ----
+  if ($path -eq '/api/results' -and $req.HttpMethod -eq 'POST') {
+    $bytes = ReadBody $req
+    if ($bytes.Length -gt 262144) { SendJson $ctx 413 '{"error":"너무 큽니다"}'; return }
+    $text = $Utf8.GetString($bytes).Trim()
+    try { $obj = $text | ConvertFrom-Json } catch { SendJson $ctx 400 '{"error":"JSON 형식이 아닙니다"}'; return }
+    if (-not $obj.name -or -not $obj.set) { SendJson $ctx 400 '{"error":"이름과 평가 종류가 필요합니다"}'; return }
+    if (-not $text.StartsWith('{')) { SendJson $ctx 400 '{"error":"형식 오류"}'; return }
+    if (-not (Test-Path $ResultsDir)) { New-Item -ItemType Directory -Path $ResultsDir | Out-Null }
+    $line = '{"received":' + (JsonStr ((Get-Date).ToString('o'))) + ',"ip":' + (JsonStr $req.RemoteEndPoint.Address.ToString()) + ',' + $text.Substring(1).Replace("`r", ' ').Replace("`n", ' ')
+    [System.IO.File]::AppendAllText($ResultsFile, $line + "`n", $Utf8)
+    Write-Host ("  결과 제출: {0} · {1} {2}점" -f $obj.name, $obj.setName, $obj.score)
+    SendJson $ctx 200 '{"ok":true}'
+    return
+  }
+  if ($path -eq '/api/results' -and $req.HttpMethod -eq 'GET') {
+    if (-not ($AllowRemoteEdit -or (IsLocal $req))) { SendJson $ctx 403 '{"error":"평가 결과는 서버(교관) PC에서만 볼 수 있습니다"}'; return }
+    $lines = @()
+    if (Test-Path $ResultsFile) { $lines = @([System.IO.File]::ReadAllLines($ResultsFile, $Utf8) | Where-Object { $_.Trim() }) }
+    SendJson $ctx 200 ('[' + ($lines -join ',') + ']')
+    return
+  }
+  if ($path -eq '/api/results/archive' -and $req.HttpMethod -eq 'POST') {
+    if (-not ($AllowRemoteEdit -or (IsLocal $req))) { SendJson $ctx 403 '{"error":"서버(교관) PC에서만 할 수 있습니다"}'; return }
+    if (-not (Test-Path $ResultsFile)) { SendJson $ctx 200 '{"ok":true,"file":null}'; return }
+    $name = 'results-' + (Stamp) + '.jsonl'
+    Move-Item -LiteralPath $ResultsFile -Destination (Join-Path $ResultsDir $name)
+    SendJson $ctx 200 ('{"ok":true,"file":' + (JsonStr $name) + '}')
     return
   }
   if ($path -eq '/api/history' -and $req.HttpMethod -eq 'GET') {
@@ -157,6 +190,7 @@ Write-Host '  RADR 로컬 서버가 켜졌습니다 (인터넷 연결 필요 없
 Write-Host "  안내 페이지     $url"
 Write-Host "  시뮬레이터      ${url}sim/"
 Write-Host "  유지보수 도구   ${url}editor/"
+Write-Host "  평가 결과(교관) ${url}results/"
 if ($Lan) {
   $ips = @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) | Where-Object { $_.AddressFamily -eq 'InterNetwork' -and -not [System.Net.IPAddress]::IsLoopback($_) })
   Write-Host ''
